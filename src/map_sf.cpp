@@ -1,6 +1,6 @@
 #include "map_sf.hpp"
-
 #include "fileio.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -159,7 +159,7 @@ void MapSF::EnsureMaterial(int key) {
         m.maps[MATERIAL_MAP_DIFFUSE].color = Color{189, 189, 189, 255};  // 0xbdbdbd do JS
     } else {
         std::string p = dir_ + "/tex" + std::to_string(key) + ".jpg";
-        if (!FileExists(p.c_str())) p = dir_ + "/tex" + std::to_string(key) + ".png";
+        if (!AssetExists(p)) p = dir_ + "/tex" + std::to_string(key) + ".png";
         Texture2D tx = LoadTexture(p.c_str());
         if (tx.id > 0) {
             SetTextureWrap(tx, TEXTURE_WRAP_REPEAT);
