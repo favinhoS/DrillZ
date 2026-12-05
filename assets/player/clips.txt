@@ -1,0 +1,10 @@
+Idle
+Crouch_Idle
+Crouched_W
+Die
+Jump
+Running
+Walking
+Driving
+Sitting_Idle
+Hit

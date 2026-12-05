@@ -1,0 +1,65 @@
+// Player (CJ): movimento sobre o mapa + máquina de animação (porte de drv() do HTML original).
+#pragma once
+#include <string>
+#include <vector>
+
+#include "character.hpp"
+#include "input.hpp"
+#include "map_sf.hpp"
+#include "math3d.hpp"
+
+// Valores do jogo original (spdNow, stepPl): corrida 6, sprint 9,5, mirando 3,6, agachado 3; pulo 6,2; gravidade 18.
+// Estimado (não achei no JS): raio de colisão do player.
+namespace PlayerCfg {
+constexpr float kRunSpeed = 6.0f;
+constexpr float kSprintSpeed = 9.5f;
+constexpr float kAdsSpeed = 3.6f;
+constexpr float kCrouchSpeed = 3.0f;
+constexpr float kJumpVel = 6.2f;
+constexpr float kGravity = 18.0f;
+constexpr float kRadius = 0.4f;  // estimado
+}  // namespace PlayerCfg
+
+class Player {
+public:
+    bool Load(const std::string& playerDir);  // depois de InitWindow
+    void Unload();
+    void Spawn(const MapSF& map, float x, float z, float yaw);
+    // aimFacing: com arma em punho mirando/atirando o corpo gira para onde a câmera olha (aimM do JS)
+    void Update(float dt, const InputState& in, float camYaw, const MapSF& map, bool aimFacing = false);
+    void Draw();
+
+    // Dentro de um carro: o motorista fica sentado (clip Driving). Update normal não é chamado nesse estado.
+    void EnterSeat();
+    void UpdateSeated(float dt, const V3& seatPos, float carYaw);
+    void LeaveSeat(const MapSF& map, float x, float z, float yawOut);
+    bool seated() const { return seated_; }
+    V3 HandWorld() const;  // mão direita no mundo (onde a arma é segurada)
+    float stamina() const { return sta_; }
+    bool sprinting() const { return spr_; }
+    bool crouched() const { return crouching; }
+
+    V3 pos;
+    float yaw = 0;  // direção do corpo (0 = olha para -Z)
+    bool crouching = false;
+    bool dead = false;
+    float speed() const { return sp_; }
+
+private:
+    Character ch_;
+    // índices dos clips
+    int rightHand_ = -1;
+    float sta_ = 100, sprLock_ = 0;
+    bool spr_ = false;
+    int cDriving_ = -1;
+    bool seated_ = false;
+    float drivingT_ = 0;
+    int cIdle_ = -1, cWalk_ = -1, cRun_ = -1, cCrIdle_ = -1, cCrWalk_ = -1, cJump_ = -1, cDie_ = -1;
+    std::vector<float> times_, weights_;
+
+    float vx_ = 0, vz_ = 0, vy_ = 0;
+    bool onGround_ = true, wasAir_ = false;
+    float sp_ = 0, md_ = 0;  // velocidade medida; direção do movimento
+    float cb_ = 0, jw_ = 0, dw_ = 0;
+    float airT_ = 0, landT_ = 9, dieT_ = 0;
+};

@@ -1,0 +1,66 @@
+name: Build Drill Z APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar o código do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar SDK, NDK e CMake necessários
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager --install \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "ndk;26.1.10909125" \
+            "cmake;3.22.1"
+
+      - name: Configurar Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Conferir estrutura do projeto
+        run: |
+          test -f android/settings.gradle
+          test -f android/app/build.gradle
+          test -f android/prepare_assets.sh
+          test -f CMakeLists.txt
+          test -d assets
+          test -d src
+          echo "Estrutura correta: projeto na raiz do repositório."
+
+      - name: Copiar assets para o APK
+        working-directory: android
+        run: bash ./prepare_assets.sh
+
+      - name: Compilar APK de teste
+        working-directory: android
+        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Publicar APK para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: DrillZ-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14

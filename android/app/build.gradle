@@ -1,0 +1,37 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.drillz.game'
+    compileSdk 34
+    ndkVersion '26.1.10909125'
+
+    defaultConfig {
+        applicationId 'com.drillz.game'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '0.1'
+        ndk { abiFilters 'arm64-v8a' }
+        externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_shared'; cppFlags '-O2' } }
+    }
+    externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
+    sourceSets { main { assets.srcDirs = ['src/main/assets'] } }
+    aaptOptions { noCompress 'bin', 'json', 'txt', 'jpg', 'png' }
+
+    signingConfigs {
+        release {
+            if (project.hasProperty('DRILLZ_STORE_FILE')) {
+                storeFile file(DRILLZ_STORE_FILE)
+                storePassword DRILLZ_STORE_PASSWORD
+                keyAlias DRILLZ_KEY_ALIAS
+                keyPassword DRILLZ_KEY_PASSWORD
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (project.hasProperty('DRILLZ_STORE_FILE')) signingConfig signingConfigs.release
+        }
+    }
+}

@@ -1,0 +1,7 @@
+nmeshes 4
+ntex 4
+scale 0.547112462006079
+mesh 0 677 2838
+mesh 1 492 2184
+mesh 2 187 606
+mesh 3 301 1284

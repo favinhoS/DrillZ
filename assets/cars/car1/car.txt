@@ -1,0 +1,9 @@
+bb -0.984 0.221 -1.868 0.984 1.301 2.091
+seat -0.45 0.55 0.05
+wheel -0.6912 0.3055 -1.2289 0.3055
+wheel -0.6912 0.3055 1.2289 0.3055
+wheel 0.6912 0.3055 1.2289 0.3055
+wheel 0.6912 0.3055 -1.2289 0.3055
+door L -0.984 0.0 -0.48
+door R 0.984 0.0 -0.48
+parts body bodyG doorL doorLG doorR doorRG wheel0 wheel1 wheel2 wheel3

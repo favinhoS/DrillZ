@@ -1,0 +1,79 @@
+// Personagem CJ: esqueleto + animações + skinning por CPU (porte de CJ.make / drv do HTML original).
+// Lê os arquivos de assets/player/ gerados por tools/extract_assets.py.
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "math3d.hpp"
+#include "raylib.h"
+
+class Character {
+public:
+    // Altura do modelo no espaço do esqueleto = 3,29; o jogo reduz para 1,8 m (SC = 1.8/3.29).
+    static constexpr float kScale = 1.8f / 3.29f;
+
+    bool Load(const std::string& dir);  // depois de InitWindow
+    void Unload();
+
+    int ClipIndex(const std::string& name) const;  // -1 se não existir
+    float ClipDuration(int clip) const { return clips_[clip].dur; }
+    int ClipCount() const { return (int)clips_.size(); }
+
+    // Define a pose: peso e tempo (em segundos, já dentro de [0, dur]) de cada clip.
+    // jumpW / dieW ajustam o quadril (tira o movimento de raiz, como o JS original).
+    void SetPose(const std::vector<float>& weights, const std::vector<float>& times, float jumpW, float dieW);
+
+    // Aplica skinning e desenha. yaw = direção do personagem (0 olha para -Z, como no JS).
+    void Draw(const V3& pos, float yaw, float scaleMul = 1.0f);
+    void SetTint(float r, float g, float b) { tint_[0] = r; tint_[1] = g; tint_[2] = b; }  // multiplica a cor (soldados/polícia)
+
+    int NodeByName(const std::string& name) const;
+    // posição de um osso no mundo, com a mesma transformação de Draw() (escala, giro em Y, posição)
+    V3 NodeWorldPos(int node, const V3& pos, float yaw, float scaleMul = 1.0f) const;
+    const M4& NodeWorld(int node) const { return world_[node]; }  // espaço do esqueleto (sem escala/rotação do modelo)
+
+private:
+    struct Node {
+        int parent;
+        V3 t;
+        Q4 r;
+        V3 s;
+    };
+    struct Track {
+        int node;
+        int kind;  // 0 = posição (3 floats/chave), 1 = quaternion (4 floats/chave)
+        std::vector<float> times, vals;
+    };
+    struct Clip {
+        std::string name;
+        float dur = 0;
+        std::vector<Track> tracks;
+    };
+    struct SkinMesh {
+        Mesh mesh{};
+        Material mat{};
+        Texture2D tex{};
+        int nv = 0, ni = 0;
+        std::vector<float> pos, nor;
+        std::vector<uint8_t> jnt;
+        std::vector<float> wgt;
+        std::vector<float> outP, outN;
+        std::vector<unsigned char> outC;
+    };
+
+    void ComputeWorld();
+
+    std::vector<Node> nodes_;
+    std::vector<std::string> names_;
+    std::vector<int> joints_;
+    std::vector<M4> ibm_;
+    std::vector<M4> world_, jointM_;
+    std::vector<Clip> clips_;
+    std::vector<SkinMesh> meshes_;
+    std::vector<V3> localT_;
+    std::vector<Q4> localQ_;
+    int hips_ = -1;
+    float tint_[3] = {1.f, 1.f, 1.f};
+    bool loaded_ = false;
+};
