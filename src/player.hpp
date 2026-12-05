@@ -35,6 +35,19 @@ public:
     void LeaveSeat(const MapSF& map, float x, float z, float yawOut);
     bool seated() const { return seated_; }
     V3 HandWorld() const;  // mão direita no mundo (onde a arma é segurada)
+    V3 LeftHandWorld() const;
+    // Pose dos braços segurando a arma (porte do bloco "braços seguram a arma" de drv() do JS).
+    struct HoldPose {
+        float yaw = 0, pitch = 0;  // direção da arma (mão -> ponto mirado)
+        float ads = 0;             // 0..1 mira suavizada
+        float reload = -1;         // progresso da recarga 0..1, -1 = nenhuma
+        bool melee = false;
+    };
+    void ApplyHold(const HoldPose& h);
+    // bump da arma durante a recarga (gira/abaixa o cano): somar a pitch e usar como roll
+    static void ReloadBump(float rl, float& pitchAdd, float& roll);
+    bool magVisible() const { return magVis_; }
+    V3 magWorld() const { return magPos_; }
     float stamina() const { return sta_; }
     bool sprinting() const { return spr_; }
     bool crouched() const { return crouching; }
@@ -49,6 +62,9 @@ private:
     Character ch_;
     // índices dos clips
     int rightHand_ = -1;
+    int spine2_ = -1, rArm_ = -1, rFore_ = -1, lArm_ = -1, lFore_ = -1, leftHand_ = -1;
+    bool magVis_ = false;
+    V3 magPos_{};
     float sta_ = 100, sprLock_ = 0;
     bool spr_ = false;
     int cDriving_ = -1;

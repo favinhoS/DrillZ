@@ -118,6 +118,19 @@ int main(int argc, char** argv) {
         if (map.FindNear(sx + 8, sz + 2, 2.6f, 40.0f, cx, cz)) cars.Spawn(0, cx, cz, 0.0f, map);
         for (const auto& p : map.policeCars)
             if (map.FindNear(p.x, p.z, 2.6f, 12.0f, cx, cz)) cars.Spawn(1, cx, cz, 0.0f, map);
+        // 12 carros civis parados pelas ruas (igual ao HTML: SF.road1 + distância mínima de 28 m entre carros)
+        for (int n = 0; n < 12; n++) {
+            for (int t = 0; t < 300; t++) {
+                float qx = GetRandomValue(-2160, 2160) / 10.0f, qz = GetRandomValue(-3120, 3120) / 10.0f;
+                if (!map.OnRoad(qx, qz) || !map.IsFree(qx, qz, 3.6f)) continue;
+                bool ok = true;
+                for (int k = 0; k < cars.Count() && ok; k++)
+                    if (std::hypot(cars.At(k).x - qx, cars.At(k).z - qz) < 28.0f) ok = false;
+                if (!ok) continue;
+                cars.Spawn(0, qx, qz, GetRandomValue(0, 628) / 100.0f, map);
+                break;
+            }
+        }
     }
 
     InputSystem input(touchMode);
@@ -546,7 +559,16 @@ int main(int argc, char** argv) {
                 if (dl < 1e-3f) d = {-std::sin(camYaw), 0, -std::cos(camYaw)}, dl = 1;
                 d = {d.x / dl, d.y / dl, d.z / dl};
                 float gunYaw = std::atan2(-d.x, -d.z), gunPitch = std::asin(std::fmax(-1.f, std::fmin(1.f, d.y)));
-                heldM = weapons.HeldMatrix(hand, gunYaw, gunPitch);
+                // braços por IK segurando a arma (e a animação de recarregar, como no HTML)
+                Player::HoldPose hp2;
+                hp2.yaw = gunYaw; hp2.pitch = gunPitch; hp2.ads = adsK; hp2.melee = melee;
+                if (weapons.ReloadLeft() > 0 && weapons.Def().reloadTime > 0.01f)
+                    hp2.reload = std::fmax(0.f, std::fmin(1.f, 1.f - weapons.ReloadLeft() / weapons.Def().reloadTime));
+                player.ApplyHold(hp2);
+                hand = player.HandWorld();
+                float bumpP = 0, bumpR = 0;
+                Player::ReloadBump(hp2.reload, bumpP, bumpR);
+                heldM = weapons.HeldMatrix(hand, gunYaw, gunPitch + bumpP, bumpR);
                 haveHeld = true;
                 if (in.fireHeld) {
                     FireResult fr = weapons.Fire(weapons.MuzzleWorld(heldM), aim, adsK, player.crouched());
@@ -608,6 +630,10 @@ int main(int argc, char** argv) {
         mp.Draw();
         world.Draw((float)GetTime());
         if (haveHeld) weapons.DrawHeld(heldM);
+        if (haveHeld && player.magVisible()) {  // carregador na mão esquerda durante a recarga
+            V3 mp = player.magWorld();
+            DrawCube(Vector3{mp.x, mp.y, mp.z}, 0.045f, 0.13f, 0.07f, Color{21, 23, 26, 255});
+        }
         if (showBoxes) {
             for (const auto& b : map.boxes)
                 DrawCubeWiresV(Vector3{b[0], (b[4] + b[5]) * 0.5f, b[1]}, Vector3{b[2] * 2, b[5] - b[4], b[3] * 2},

@@ -377,8 +377,8 @@ void WeaponSystem::DrawWorld() const {
     EndBlendMode();
 }
 
-M4 WeaponSystem::HeldMatrix(const V3& handPos, float yaw, float pitch) const {
-    M4 r = M4Mul(M4RotY(yaw), M4RotX(pitch));  // a arma aponta para -Z local
+M4 WeaponSystem::HeldMatrix(const V3& handPos, float yaw, float pitch, float roll) const {
+    M4 r = M4Mul(M4RotY(yaw), M4Mul(M4RotX(pitch), M4RotZ(roll)));  // a arma aponta para -Z local
     M4 s = M4Identity();
     s.m[0] = s.m[5] = s.m[10] = kHeldScale;
     return M4Mul(M4Translate(handPos), M4Mul(r, s));

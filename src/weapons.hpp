@@ -85,7 +85,7 @@ public:
     // Desenho dentro do BeginMode3D
     void DrawWorld() const;                                              // balas, partículas, clarão
     void DrawHeld(const M4& model) const;                                // arma atual na mão (já com escala)
-    M4 HeldMatrix(const V3& handPos, float yaw, float pitch) const;      // matriz da arma na mão
+    M4 HeldMatrix(const V3& handPos, float yaw, float pitch, float roll = 0.0f) const;      // matriz da arma na mão
     V3 MuzzleWorld(const M4& heldModel) const;                           // ponta do cano
 
     // Ponto que a mira (centro da tela) cobre: marcha o raio até terreno/caixa/carro.

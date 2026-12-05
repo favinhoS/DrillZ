@@ -41,6 +41,8 @@ bool LoadPart(const std::string& path, Mesh& out) {
     for (int i = 0; i < nv * 3; i++) m.normals[i] = ReadAt<float>(b, o + size_t(i) * 4);
     o += size_t(nv) * 12;
     for (int i = 0; i < nv * 2; i++) m.texcoords[i] = ReadAt<float>(b, o + size_t(i) * 4);
+    // No JS a textura do carro usa flipY = true (padrão do THREE.Texture); no raylib v=0 é o topo da imagem.
+    for (int i = 0; i < nv; i++) m.texcoords[i * 2 + 1] = 1.0f - m.texcoords[i * 2 + 1];
     o += size_t(nv) * 8;
     for (int i = 0; i < ni; i++) m.indices[i] = ReadAt<uint16_t>(b, o + size_t(i) * 2);
     UploadMesh(&m, false);

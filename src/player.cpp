@@ -16,6 +16,12 @@ bool Player::Load(const std::string& playerDir) {
     cDie_ = ch_.ClipIndex("Die");
     cDriving_ = ch_.ClipIndex("Driving");
     rightHand_ = ch_.NodeByName("RightHand");
+    leftHand_ = ch_.NodeByName("LeftHand");
+    spine2_ = ch_.NodeByName("Spine2");
+    rArm_ = ch_.NodeByName("RightArm");
+    rFore_ = ch_.NodeByName("RightForeArm");
+    lArm_ = ch_.NodeByName("LeftArm");
+    lFore_ = ch_.NodeByName("LeftForeArm");
     if (cIdle_ < 0 || cWalk_ < 0 || cRun_ < 0 || cCrIdle_ < 0 || cCrWalk_ < 0 || cJump_ < 0 || cDie_ < 0) {
         TraceLog(LOG_ERROR, "Player: faltam clips de animacao em %s", playerDir.c_str());
         return false;
@@ -170,6 +176,70 @@ void Player::Update(float dt, const InputState& in, float camYaw, const MapSF& m
     times_[cDie_] = std::min(dieTime, ch_.ClipDuration(cDie_));
 
     ch_.SetPose(weights_, times_, jw_, dw_);
+}
+
+V3 Player::LeftHandWorld() const { return ch_.NodeWorldPos(leftHand_, pos, yaw, seated_ ? 0.88f : 1.0f); }
+
+void Player::ReloadBump(float rl, float& pitchAdd, float& roll) {
+    pitchAdd = roll = 0;
+    if (rl < 0) return;
+    float bump = SmoothStep(0, 0.14f, rl) * (1 - SmoothStep(0.88f, 1, rl));
+    roll = -0.45f * bump;
+    pitchAdd = -0.28f * bump;
+}
+
+static V3 RotY3(const V3& v, float a) {  // rotação em Y (mesma convenção do JS: -Z é a frente em a = 0)
+    float c = std::cos(a), s = std::sin(a);
+    return {v.x * c + v.z * s, v.y, -v.x * s + v.z * c};
+}
+static V3 Add3(const V3& a, const V3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+static V3 Lerp3(const V3& a, const V3& b, float t) { return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t}; }
+static float Lerp1(float a, float b, float t) { return a + (b - a) * t; }
+
+void Player::ApplyHold(const HoldPose& h) {
+    magVis_ = false;
+    if (seated_ || dead || spine2_ < 0 || rArm_ < 0 || rFore_ < 0 || rightHand_ < 0) return;
+    const float sc = 1.0f, psi = h.yaw, ak = h.ads;
+    float gpx = 0, roll = 0;
+    ReloadBump(h.reload, gpx, roll);
+    const float gp = h.pitch + gpx;
+    const V3 Sp = ch_.NodeWorldPos(spine2_, pos, yaw, sc);
+
+    // rotação da arma: Ry(psi) * Rx(gp) * Rz(roll)  (THREE.Euler 'YXZ')
+    M4 RG = M4Mul(M4RotY(psi), M4Mul(M4RotX(gp), M4RotZ(roll)));
+    auto G = [&](const V3& o) { return M4Dir(RG, o); };
+
+    float rx = Lerp1(0.14f, 0.09f, ak), ry = Lerp1(-0.2f, -0.03f, ak), rz = Lerp1(-0.2f, -0.25f, ak);
+    if (h.melee) { rx = 0.2f; ry = -0.3f; rz = -0.25f; }
+    V3 Rw = Add3(Sp, RotY3({rx, ry, rz}, psi));
+    V3 Gp = h.melee ? Rw : Add3(Rw, G({0, 0.08f, -0.06f}));
+    V3 poleR = RotY3({0.5f, -1, 0.35f}, psi), poleL = RotY3({-0.5f, -1, 0.35f}, psi);
+    ch_.ReachWorld(rArm_, rFore_, rightHand_, Rw, poleR, pos, yaw, sc);
+
+    if (!h.melee && lArm_ >= 0 && lFore_ >= 0 && leftHand_ >= 0) {
+        const float zf = -0.221f;  // clamp(mz * .34, -.26, -.1) com mz = -.65
+        auto lg = [&](float x, float y, float z) { return Add3(Gp, G({x, y, z})); };
+        V3 Lw = lg(0, -0.045f, zf);
+        const float rl = h.reload;
+        if (rl >= 0) {
+            V3 Fg = lg(0, -0.045f, zf), Mw = lg(0, -0.14f, 0.0f);
+            V3 Bu = Add3(Sp, RotY3({-0.2f, -0.34f, -0.08f}, psi));
+            V3 Ch = lg(0, 0.03f, 0.04f), Ch2 = lg(0, 0.03f, 0.14f);
+            auto e = [](float x) { return SmoothStep(0, 1, x); };
+            if (rl < 0.15f) Lw = Lerp3(Fg, Mw, e(rl / 0.15f));
+            else if (rl < 0.35f) Lw = Lerp3(Mw, Bu, e((rl - 0.15f) / 0.2f));
+            else if (rl < 0.5f) { Lw = Bu; Lw.y += std::sin((rl - 0.35f) * 40) * 0.008f; }
+            else if (rl < 0.68f) Lw = Lerp3(Bu, Mw, e((rl - 0.5f) / 0.18f));
+            else if (rl < 0.76f) { Lw = Mw; Lw.y += std::sin((rl - 0.68f) / 0.08f * kPi) * 0.025f; }
+            else if (rl < 0.86f) Lw = Lerp3(Mw, Ch, e((rl - 0.76f) / 0.1f));
+            else if (rl < 0.92f) Lw = Lerp3(Ch, Ch2, e((rl - 0.86f) / 0.06f));
+            else if (rl < 0.96f) Lw = Lerp3(Ch2, Ch, e((rl - 0.92f) / 0.04f));
+            else Lw = Lerp3(Ch, Fg, e((rl - 0.96f) / 0.04f));
+            if ((rl > 0.12f && rl < 0.35f) || (rl > 0.4f && rl < 0.7f)) { magVis_ = true; magPos_ = {Lw.x, Lw.y - 0.04f, Lw.z}; }
+        }
+        ch_.ReachWorld(lArm_, lFore_, leftHand_, Lw, poleL, pos, yaw, sc);
+    }
+    ch_.RefreshSkin();
 }
 
 V3 Player::HandWorld() const { return ch_.NodeWorldPos(rightHand_, pos, yaw, seated_ ? 0.88f : 1.0f); }

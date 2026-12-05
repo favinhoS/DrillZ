@@ -33,6 +33,11 @@ public:
     V3 NodeWorldPos(int node, const V3& pos, float yaw, float scaleMul = 1.0f) const;
     const M4& NodeWorld(int node) const { return world_[node]; }  // espaço do esqueleto (sem escala/rotação do modelo)
 
+    // ---- cinemática inversa dos braços (porte de reach/aimB/rotW do JS) ----
+    // Alvo e pólo em espaço do mundo do jogo. Chame depois de SetPose e antes de Draw.
+    void ReachWorld(int upper, int fore, int hand, const V3& target, const V3& pole, const V3& pos, float yaw, float scaleMul);
+    void RefreshSkin();  // recalcula as matrizes de skinning depois de mexer nos ossos
+
 private:
     struct Node {
         int parent;
@@ -63,6 +68,9 @@ private:
     };
 
     void ComputeWorld();
+    void RotateBoneWorld(int node, const Q4& q);
+    void AimBone(int bone, int child, const V3& to, float frac);
+    V3 NodeModelPos(int node) const { return V3{world_[node].m[12], world_[node].m[13], world_[node].m[14]}; }
 
     std::vector<Node> nodes_;
     std::vector<std::string> names_;

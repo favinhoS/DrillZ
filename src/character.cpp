@@ -324,3 +324,100 @@ void Character::Draw(const V3& pos, float yaw, float scaleMul) {
     }
     rlEnableBackfaceCulling();
 }
+
+// ===================== IK dos braços (porte de rotW / aimB / reach do JS) =====================
+namespace {
+Q4 QMul(const Q4& a, const Q4& b) {
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+Q4 QInv(const Q4& q) { return {-q.x, -q.y, -q.z, q.w}; }
+V3 VSub(const V3& a, const V3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+float VLen(const V3& a) { return std::sqrt(Dot(a, a)); }
+V3 VNorm(const V3& a) {
+    float l = VLen(a);
+    return l > 1e-9f ? V3{a.x / l, a.y / l, a.z / l} : V3{0, 0, 0};
+}
+// rotação que leva o vetor unitário a até b (THREE.Quaternion.setFromUnitVectors)
+Q4 QFromUnit(const V3& a, const V3& b) {
+    float r = Dot(a, b) + 1.0f;
+    Q4 q;
+    if (r < 1e-6f) {
+        if (std::fabs(a.x) > std::fabs(a.z)) q = {-a.y, a.x, 0, 0};
+        else q = {0, -a.z, a.y, 0};
+    } else {
+        V3 c = Cross(a, b);
+        q = {c.x, c.y, c.z, r};
+    }
+    return QNormalize(q);
+}
+// quaternion da parte de rotação de uma matriz afim (colunas normalizadas)
+Q4 QFromM4(const M4& a) {
+    V3 c0 = VNorm({a.m[0], a.m[1], a.m[2]}), c1 = VNorm({a.m[4], a.m[5], a.m[6]}), c2 = VNorm({a.m[8], a.m[9], a.m[10]});
+    float m11 = c0.x, m21 = c0.y, m31 = c0.z, m12 = c1.x, m22 = c1.y, m32 = c1.z, m13 = c2.x, m23 = c2.y, m33 = c2.z;
+    float tr = m11 + m22 + m33;
+    Q4 q;
+    if (tr > 0) {
+        float s = 0.5f / std::sqrt(tr + 1.0f);
+        q = {(m32 - m23) * s, (m13 - m31) * s, (m21 - m12) * s, 0.25f / s};
+    } else if (m11 > m22 && m11 > m33) {
+        float s = 2.0f * std::sqrt(1.0f + m11 - m22 - m33);
+        q = {0.25f * s, (m12 + m21) / s, (m13 + m31) / s, (m32 - m23) / s};
+    } else if (m22 > m33) {
+        float s = 2.0f * std::sqrt(1.0f + m22 - m11 - m33);
+        q = {(m12 + m21) / s, 0.25f * s, (m23 + m32) / s, (m13 - m31) / s};
+    } else {
+        float s = 2.0f * std::sqrt(1.0f + m33 - m11 - m22);
+        q = {(m13 + m31) / s, (m23 + m32) / s, 0.25f * s, (m21 - m12) / s};
+    }
+    return QNormalize(q);
+}
+}  // namespace
+
+// rotW: aplica a rotação de mundo q ao osso (convertida para o espaço do pai)
+void Character::RotateBoneWorld(int node, const Q4& q) {
+    int p = nodes_[node].parent;
+    Q4 qp = (p >= 0) ? QFromM4(world_[p]) : Q4{0, 0, 0, 1};
+    Q4 conj = QMul(QMul(QInv(qp), q), qp);
+    localQ_[node] = QNormalize(QMul(conj, localQ_[node]));
+    ComputeWorld();
+}
+
+// aimB: gira `bone` para que o vetor osso->filho aponte para `to`
+void Character::AimBone(int bone, int child, const V3& to, float frac) {
+    V3 p0 = NodeModelPos(bone), p1 = NodeModelPos(child);
+    V3 v1 = VNorm(VSub(p1, p0)), v2 = VNorm(VSub(to, p0));
+    if (VLen(v1) < 1e-9f || VLen(v2) < 1e-9f) return;
+    Q4 q = QFromUnit(v1, v2);
+    if (frac < 1.0f) q = QSlerp(Q4{0, 0, 0, 1}, q, frac);
+    RotateBoneWorld(bone, q);
+}
+
+void Character::ReachWorld(int up, int fo, int ha, const V3& targetW, const V3& poleW, const V3& pos, float yaw, float scaleMul) {
+    if (!loaded_ || up < 0 || fo < 0 || ha < 0) return;
+    // mundo do jogo -> espaço do modelo (inverso de NodeWorldPos)
+    const float sc = kScale * scaleMul, th = yaw + kPi, cs = std::cos(th), sn = std::sin(th);
+    V3 d{targetW.x - pos.x, targetW.y - pos.y, targetW.z - pos.z};
+    V3 T{(d.x * cs - d.z * sn) / sc, d.y / sc, (d.x * sn + d.z * cs) / sc};
+    V3 pole{poleW.x * cs - poleW.z * sn, poleW.y, poleW.x * sn + poleW.z * cs};
+
+    V3 pS = NodeModelPos(up), pE = NodeModelPos(fo), pH = NodeModelPos(ha);
+    float l1 = VLen(VSub(pE, pS)), l2 = VLen(VSub(pH, pE));
+    V3 dd = VSub(T, pS);
+    // os limites do JS (.02 e .995) estão em metros; aqui o espaço do modelo é 1/sc maior
+    float dist = std::min(std::max(VLen(dd), std::fabs(l1 - l2) + 0.02f / sc), (l1 + l2) * 0.995f);
+    dd = VNorm(dd);
+    float a = (l1 * l1 - l2 * l2 + dist * dist) / (2 * dist), hh = std::sqrt(std::max(0.f, l1 * l1 - a * a));
+    float pd = Dot(pole, dd);
+    V3 pv{pole.x - dd.x * pd, pole.y - dd.y * pd, pole.z - dd.z * pd};
+    if (Dot(pv, pv) < 1e-6f) pv = {0, -1, 0};
+    pv = VNorm(pv);
+    V3 el{pS.x + dd.x * a + pv.x * hh, pS.y + dd.y * a + pv.y * hh, pS.z + dd.z * a + pv.z * hh};
+    V3 tg{pS.x + dd.x * dist, pS.y + dd.y * dist, pS.z + dd.z * dist};
+    AimBone(up, fo, el, 1.0f);
+    AimBone(fo, ha, tg, 1.0f);
+}
+
+void Character::RefreshSkin() {
+    for (size_t j = 0; j < joints_.size(); j++) jointM_[j] = M4Mul(world_[joints_[j]], ibm_[j]);
+}
