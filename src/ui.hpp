@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "map_sf.hpp"
+#include "outfit.hpp"
 #include "raylib.h"
 
 struct MapMarker {
@@ -59,3 +60,8 @@ private:
 
 // menu inicial: 1 = zumbis, 2 = soldados, 3 = continuar, 4 = hospedar co-op, 5 = entrar no co-op (usa `addr`); 0 = nada escolhido ainda
 int MenuUpdateDraw(bool hasSave, std::string& addr);
+
+// Tela de roupas (desenha só a interface 2D; o personagem em 3D quem desenha é o main).
+// Devolve true quando o jogador toca em SALVAR E VOLTAR. `changed` = algo mudou (precisa vestir de novo);
+// `spin` = arrasto horizontal na área do personagem (para girá-lo).
+bool OutfitScreenUpdateDraw(const OutfitDB& db, OutfitState& st, float& scroll, bool& changed, float& spin);

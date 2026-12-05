@@ -5,7 +5,10 @@
 #include <string>
 #include <vector>
 
+#include <map>
+
 #include "math3d.hpp"
+#include "outfit.hpp"
 #include "raylib.h"
 
 class Character {
@@ -32,6 +35,11 @@ public:
     // posição de um osso no mundo, com a mesma transformação de Draw() (escala, giro em Y, posição)
     V3 NodeWorldPos(int node, const V3& pos, float yaw, float scaleMul = 1.0f) const;
     const M4& NodeWorld(int node) const { return world_[node]; }  // espaço do esqueleto (sem escala/rotação do modelo)
+
+    // ---- roupas personalizadas (catálogo do HTML) ----
+    bool LoadOutfits(const std::string& packPath);  // assets/pack/outfit.bin; false = sem catálogo (segue o corpo padrão)
+    const OutfitDB& Outfits() const { return db_; }
+    void Dress(const OutfitState& st);               // veste o personagem (pode demorar um pouco na primeira vez)
 
     // ---- cinemática inversa dos braços (porte de reach/aimB/rotW do JS) ----
     // Alvo e pólo em espaço do mundo do jogo. Chame depois de SetPose e antes de Draw.
@@ -65,9 +73,23 @@ private:
         std::vector<float> wgt;
         std::vector<float> outP, outN;
         std::vector<unsigned char> outC;
+        // --- partes do corpo / roupas ---
+        int body = -1;               // 0 torso, 1 braços, 2 mãos, 3 cabeça, 4 sapatos, 5 pernas; -1 = peça de roupa
+        bool visible = true;
+        bool alphaTest = false;      // texturas recortadas (cabelo, chapéu...)
+        bool ownsTex = false;        // a textura é só desta malha (senão é do cache/compartilhada)
+        float col[3] = {221.f / 255.f, 221.f / 255.f, 221.f / 255.f};  // cor base (0xdddddd do JS nas texturas)
+        std::vector<float> armw;     // mistura com a cor da pele por vértice (mangas curtas)
     };
 
     void ComputeWorld();
+    void SplitBody();                       // separa torso / braços / mãos da malha 0 (splitBody do JS)
+    void ClearExtras();
+    void ApplyTone(int tone);
+    Texture2D GetTex(const std::string& key, bool comp, const std::string& skinHex, const std::string& hairHex);
+    SkinMesh MakeMesh(const std::vector<float>& pos, const std::vector<float>& nor, const std::vector<float>& uv,
+                      const std::vector<uint8_t>& jnt, const std::vector<float>& wgt, const std::vector<uint16_t>& idx);
+    void DrawOne(SkinMesh& sm, const V3& pos, float yaw, float scaleMul);
     void RotateBoneWorld(int node, const Q4& q);
     void AimBone(int bone, int child, const V3& to, float frac);
     V3 NodeModelPos(int node) const { return V3{world_[node].m[12], world_[node].m[13], world_[node].m[14]}; }
@@ -83,5 +105,14 @@ private:
     std::vector<Q4> localQ_;
     int hips_ = -1;
     float tint_[3] = {1.f, 1.f, 1.f};
+    std::vector<SkinMesh> extras_;                // roupas vestidas
+    OutfitDB db_;
+    std::map<std::string, Texture2D> texCache_;   // texturas das roupas (PNG já decodificado)
+    Texture2D whiteTex_{};
+    Shader alphaShader_{};
+    bool haveAlphaShader_ = false;
+    Image bodyBase_{}, headBase_{};               // texturas originais (para o tom de pele)
+    int tone_ = 1;
+    float skinRgb_[3] = {0.72f, 0.55f, 0.39f};
     bool loaded_ = false;
 };

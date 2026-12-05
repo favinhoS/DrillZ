@@ -152,6 +152,15 @@ int main(int argc, char** argv) {
     MpSystem mp;
     if (!mp.Load(root + "/player", map)) TraceLog(LOG_WARNING, "Co-op: nao foi possivel carregar o personagem dos aliados.");
     const std::string savePath = DefaultSavePath();
+    // roupas personalizadas: catálogo + última escolha salva
+    const std::string outfitPath = savePath + ".roupa";
+    OutfitState outfit;
+    if (player.character().LoadOutfits(root + "/pack/outfit.bin")) {
+        outfit = LoadOutfitState(outfitPath, player.character().Outfits());
+        player.character().Dress(outfit);
+    }
+    bool inOutfit = false;
+    float outScroll = 0, outYaw = 0.35f;
     const bool hasSave = LoadGame(savePath).valid;
 
     float camYaw = 0.0f, camPitch = 0.35f;
@@ -315,11 +324,39 @@ int main(int argc, char** argv) {
 
     while (!WindowShouldClose()) {
         float dt = GetFrameTime();
+        if (inOutfit) {  // tela de roupas: personagem parado à esquerda do centro, interface por cima
+            player.Update(dt, InputState{}, 0.0f, map);
+            player.yaw = outYaw;
+            Camera3D oc{};
+            oc.up = {0, 1, 0}; oc.fovy = 40; oc.projection = CAMERA_PERSPECTIVE;
+            // o painel cobre a esquerda da tela: desloca a câmera para o personagem ficar no meio da área livre
+            const float sw = (float)GetScreenWidth(), shh = (float)GetScreenHeight();
+            const float panelFrac = std::fmin(sw * 0.62f, 640.0f) / sw;
+            const float halfW = 3.4f * std::tan(20.0f * 3.14159265f / 180.0f) * (sw / shh);
+            const float shift = panelFrac * halfW;
+            oc.position = {player.pos.x + shift, player.pos.y + 1.25f, player.pos.z - 3.4f};
+            oc.target = {player.pos.x + shift, player.pos.y + 0.95f, player.pos.z};
+            BeginDrawing();
+            ClearBackground(Color{24, 28, 38, 255});
+            BeginMode3D(oc);
+            DrawCylinder(Vector3{player.pos.x, player.pos.y - 0.03f, player.pos.z}, 1.0f, 1.0f, 0.04f, 32, Color{60, 66, 80, 255});
+            player.Draw();
+            EndMode3D();
+            bool oChanged = false;
+            float oSpin = 0;
+            bool oDone = OutfitScreenUpdateDraw(player.character().Outfits(), outfit, outScroll, oChanged, oSpin);
+            EndDrawing();
+            if (oChanged) player.character().Dress(outfit);
+            outYaw += oSpin * 0.012f;
+            if (oDone) { SaveOutfitState(outfitPath, outfit); inOutfit = false; player.yaw = 0.0f; }
+            continue;
+        }
         if (inMenu) {
             BeginDrawing();
             int ch = autoCmd ? autoCmd : MenuUpdateDraw(hasSave, joinAddr);
             autoCmd = 0;
             EndDrawing();
+            if (ch == 6) { inOutfit = true; outScroll = 0; continue; }
             if (ch >= 1 && ch <= 5) mp.Stop();
             if (ch == 1) startGame(0, nullptr);
             else if (ch == 2) startGame(1, nullptr);

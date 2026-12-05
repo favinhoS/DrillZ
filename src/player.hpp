@@ -34,6 +34,7 @@ public:
     void UpdateSeated(float dt, const V3& seatPos, float carYaw);
     void LeaveSeat(const MapSF& map, float x, float z, float yawOut);
     bool seated() const { return seated_; }
+    Character& character() { return ch_; }  // para vestir roupas (Character::Dress)
     V3 HandWorld() const;  // mão direita no mundo (onde a arma é segurada)
     V3 LeftHandWorld() const;
     // Pose dos braços segurando a arma (porte do bloco "braços seguram a arma" de drv() do JS).

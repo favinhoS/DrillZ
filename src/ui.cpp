@@ -136,13 +136,13 @@ int MenuUpdateDraw(bool hasSave, std::string& addr) {
     ClearBackground(Color{14, 16, 22, 255});
     const char* t = "DRILL Z";
     DrawText(t, W / 2 - MeasureText(t, 56) / 2, H / 24, 56, Color{230, 60, 50, 255});
-    const char* labels[5] = {"ZUMBIS  (1)", "SOLDADOS E POLICIA  (2)", "CONTINUAR  (3)", "CO-OP: HOSPEDAR  (4)", "CO-OP: ENTRAR  (5)"};
-    const char* subs[5] = {"ondas de zumbis, boomer, tank, hunter...", "18 soldados + viaturas da policia a cada 3 mortes", "carrega o ultimo jogo salvo",
-                           "voce vira o host (porta 7777, ate 4 jogadores)", "digite o IP do host abaixo"};
+    const char* labels[6] = {"ZUMBIS  (1)", "SOLDADOS E POLICIA  (2)", "CONTINUAR  (3)", "CO-OP: HOSPEDAR  (4)", "CO-OP: ENTRAR  (5)", "ROUPAS"};
+    const char* subs[6] = {"ondas de zumbis, boomer, tank, hunter...", "18 soldados + viaturas da policia a cada 3 mortes", "carrega o ultimo jogo salvo",
+                           "voce vira o host (porta 7777, ate 4 jogadores)", "digite o IP do host abaixo", "escolha camisa, calca, cabelo, chapeu e tom de pele"};
     int bw = std::min(W - 40, 520), bh = std::max(52, H / 12), gap = 8, x = W / 2 - bw / 2, y0 = H / 6;
     int choice = 0;
     Vector2 m = GetMousePosition();
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         bool dis = (i == 2 && !hasSave);
         int y = y0 + i * (bh + gap);
         bool hover = m.x >= x && m.x <= x + bw && m.y >= y && m.y <= y + bh;
@@ -152,7 +152,7 @@ int MenuUpdateDraw(bool hasSave, std::string& addr) {
         if (!dis && hover && IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) choice = i + 1;
     }
     // campo de IP (teclado; no celular use --join IP ou o IP salvo)
-    int fy = y0 + 5 * (bh + gap) + 6;
+    int fy = y0 + 6 * (bh + gap) + 6;
     DrawText("IP do host:", x, fy, 18, Color{200, 200, 210, 255});
     DrawRectangle(x + 120, fy - 4, bw - 120, 30, Color{30, 32, 40, 255});
     DrawRectangleLines(x + 120, fy - 4, bw - 120, 30, Color{120, 130, 170, 255});
@@ -167,4 +167,164 @@ int MenuUpdateDraw(bool hasSave, std::string& addr) {
     if (IsKeyPressed(KEY_F5)) choice = 5;
     DrawText("Atalhos: F1..F5 (as teclas 1..5 digitam no campo de IP)", x, fy + 38, 14, Color{150, 150, 160, 255});
     return choice;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tela de roupas
+// ---------------------------------------------------------------------------------------------
+namespace {
+struct ORow { enum K { Slot, Tone, HairC, Preset, Actions } k; int slot = 0; };
+
+int CurIdx(const OutfitDB& db, const OutfitState& st, int slot) {  // índice em bySlot[slot], -1 = nenhum
+    if (st.st[slot].empty()) return -1;
+    for (int i = 0; i < (int)db.bySlot[slot].size(); i++)
+        if (db.items[db.bySlot[slot][i]].id == st.st[slot]) return i;
+    return -1;
+}
+void StepItem(const OutfitDB& db, OutfitState& st, int slot, int dir) {
+    int n = (int)db.bySlot[slot].size();
+    if (n == 0) return;
+    int i = CurIdx(db, st, slot) + dir;  // -1 (nenhum) .. n-1
+    if (i < -1) i = n - 1;
+    if (i >= n) i = -1;
+    st.st[slot] = i < 0 ? std::string() : db.items[db.bySlot[slot][i]].id;
+}
+Color HexColor(const std::string& h, Color d) {
+    if (h.size() != 7 || h[0] != '#') return d;
+    auto v = [&](int o) { return (unsigned char)std::strtol(h.substr(o, 2).c_str(), nullptr, 16); };
+    return Color{v(1), v(3), v(5), 255};
+}
+}  // namespace
+
+bool OutfitScreenUpdateDraw(const OutfitDB& db, OutfitState& st, float& scroll, bool& changed, float& spin) {
+    static int presetIdx = -1;
+    static Vector2 pressPos{0, 0};
+    static float dragTotal = 0;
+    static bool pressedInPanel = false, pressedInPreview = false;
+    changed = false;
+    spin = 0;
+    const int W = GetScreenWidth(), H = GetScreenHeight();
+    const int panelW = std::min(W * 62 / 100, 640);
+    const int rh = std::max(48, H / 13), fs = std::max(16, rh * 40 / 100);
+    const int headH = rh, footH = rh + 10;
+    const int viewTop = headH, viewBot = H - footH;
+    const int rows = 13;  // 9 slots + pele + cor do cabelo + preset + ações
+    const float contentH = (float)(rows * rh);
+    const float maxScroll = std::max(0.f, contentH - (viewBot - viewTop));
+
+    DrawRectangle(0, 0, panelW, H, Color{16, 18, 26, 235});
+    DrawText("ROUPAS", 16, headH / 2 - fs / 2, fs + 6, Color{230, 60, 50, 255});
+    if (!db.loaded) {
+        DrawText("Catalogo de roupas nao encontrado", 16, headH + 20, fs, Color{255, 200, 80, 255});
+        DrawText("(falta assets/pack/outfit.bin)", 16, headH + 20 + fs + 8, fs, Color{180, 180, 190, 255});
+    }
+
+    // ---- entrada: toque/mouse ----
+    Vector2 m = GetMousePosition();
+    bool tap = false;
+    Vector2 tapPos{0, 0};
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        pressPos = m;
+        dragTotal = 0;
+        pressedInPanel = m.x < panelW;
+        pressedInPreview = !pressedInPanel;
+    }
+    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+        Vector2 d = GetMouseDelta();
+        dragTotal += std::fabs(d.x) + std::fabs(d.y);
+        if (pressedInPanel && m.y > viewTop && m.y < viewBot) scroll -= d.y;
+        if (pressedInPreview) spin += d.x;
+    }
+    if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+        if (dragTotal < 14.f && pressedInPanel) { tap = true; tapPos = pressPos; }
+        pressedInPanel = pressedInPreview = false;
+    }
+    scroll += GetMouseWheelMove() * -rh;
+    scroll = std::max(0.f, std::min(scroll, maxScroll));
+
+    auto hit = [&](Vector2 p, int x, int y, int w, int h) { return p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h; };
+    const int bw = rh;  // largura dos botões de seta
+    const int colW = std::min(120, panelW / 5);
+
+    BeginScissorMode(0, viewTop, panelW, viewBot - viewTop);
+    for (int r = 0; r < rows; r++) {
+        int y = viewTop + r * rh - (int)scroll;
+        if (y + rh < viewTop || y > viewBot) continue;
+        DrawRectangle(8, y + 3, panelW - 16, rh - 6, (r % 2) ? Color{34, 38, 52, 255} : Color{40, 45, 62, 255});
+        const bool isSlot = r < OutfitCfg::kSlots;
+        const int midX = 8 + 110, rightBtnX = panelW - 8 - bw - (isSlot ? colW + 6 : 0);
+        std::string label, value;
+        int dir = 0;
+        if (isSlot) {
+            label = OutfitCfg::kSlotLabel[r];
+            value = st.st[r].empty() ? "nenhum" : st.st[r];
+        } else if (r == 9) { label = "Pele"; value = "tom " + std::to_string(st.sk + 1) + " / 5"; }
+        else if (r == 10) { label = "Cabelo"; value = "cor " + std::to_string(st.hc + 1) + " / 7"; }
+        else if (r == 11) { label = "Modelo"; value = (presetIdx >= 0 && presetIdx < (int)db.presets.size()) ? db.presets[presetIdx].name : "(escolher)"; }
+        if (r < 12) {
+            DrawText(label.c_str(), 18, y + rh / 2 - fs / 2, fs, Color{200, 205, 220, 255});
+            DrawRectangle(midX, y + 6, bw, rh - 12, Color{70, 80, 120, 255});
+            DrawText("<", midX + bw / 2 - MeasureText("<", fs) / 2, y + rh / 2 - fs / 2, fs, WHITE);
+            DrawRectangle(rightBtnX, y + 6, bw, rh - 12, Color{70, 80, 120, 255});
+            DrawText(">", rightBtnX + bw / 2 - MeasureText(">", fs) / 2, y + rh / 2 - fs / 2, fs, WHITE);
+            int vx = midX + bw + 8, vw = rightBtnX - 8 - vx;
+            std::string shown = value;
+            while (shown.size() > 3 && MeasureText(shown.c_str(), fs) > vw) shown.pop_back();
+            DrawText(shown.c_str(), vx, y + rh / 2 - fs / 2, fs, WHITE);
+            if (r == 9) DrawRectangle(vx + vw - 28, y + rh / 2 - 12, 24, 24, HexColor(OutfitCfg::kTones[st.sk], WHITE));
+            if (r == 10) DrawRectangle(vx + vw - 28, y + rh / 2 - 12, 24, 24, HexColor(OutfitCfg::kHair[st.hc], WHITE));
+            if (isSlot) {
+                int cx = panelW - 8 - colW;
+                Color cc = st.tn[r].empty() ? Color{70, 80, 120, 255} : HexColor(st.tn[r], WHITE);
+                DrawRectangle(cx, y + 6, colW, rh - 12, cc);
+                const char* ct = "COR";
+                Color tc = st.tn[r].empty() ? WHITE : Color{0, 0, 0, 255};
+                DrawText(ct, cx + colW / 2 - MeasureText(ct, fs) / 2, y + rh / 2 - fs / 2, fs, tc);
+            }
+            if (tap) {
+                if (hit(tapPos, midX, y + 6, bw, rh - 12)) dir = -1;
+                else if (hit(tapPos, rightBtnX, y + 6, bw, rh - 12)) dir = 1;
+                if (isSlot && hit(tapPos, panelW - 8 - colW, y + 6, colW, rh - 12) && tapPos.y > viewTop && tapPos.y < viewBot) {
+                    int pi = 0;
+                    for (int i = 0; i < OutfitCfg::kPaletteN; i++) if (st.tn[r] == OutfitCfg::kPalette[i]) pi = i;
+                    st.tn[r] = OutfitCfg::kPalette[(pi + 1) % OutfitCfg::kPaletteN];
+                    changed = true;
+                }
+                if (dir != 0 && tapPos.y > viewTop && tapPos.y < viewBot) {
+                    if (isSlot) StepItem(db, st, r, dir);
+                    else if (r == 9) st.sk = (st.sk + 5 + dir) % 5;
+                    else if (r == 10) st.hc = (st.hc + 7 + dir) % 7;
+                    else if (r == 11 && !db.presets.empty()) {
+                        int n = (int)db.presets.size();
+                        presetIdx = presetIdx < 0 ? (dir > 0 ? 0 : n - 1) : (presetIdx + n + dir) % n;
+                        int sk = st.sk, hc = st.hc;
+                        st = db.presets[presetIdx].o;
+                        st.sk = sk; st.hc = hc;
+                    }
+                    changed = true;
+                }
+            }
+        } else {  // linha de ações: ALEATORIO | SEM ROUPAS
+            int half = (panelW - 24) / 2;
+            DrawRectangle(12, y + 6, half, rh - 12, Color{60, 110, 70, 255});
+            DrawText("ALEATORIO", 12 + half / 2 - MeasureText("ALEATORIO", fs) / 2, y + rh / 2 - fs / 2, fs, WHITE);
+            DrawRectangle(16 + half, y + 6, half, rh - 12, Color{120, 60, 60, 255});
+            DrawText("PADRAO", 16 + half + half / 2 - MeasureText("PADRAO", fs) / 2, y + rh / 2 - fs / 2, fs, WHITE);
+            if (tap && tapPos.y > viewTop && tapPos.y < viewBot) {
+                if (hit(tapPos, 12, y + 6, half, rh - 12)) { int sk = st.sk; st = db.Random(); st.sk = sk; changed = true; presetIdx = -1; }
+                else if (hit(tapPos, 16 + half, y + 6, half, rh - 12)) { st = OutfitState{}; changed = true; presetIdx = -1; }
+            }
+        }
+    }
+    EndScissorMode();
+
+    // rodapé fixo: salvar e voltar
+    DrawRectangle(0, viewBot, panelW, footH, Color{16, 18, 26, 255});
+    DrawRectangle(12, viewBot + 6, panelW - 24, footH - 12, Color{50, 90, 160, 255});
+    const char* back = "SALVAR E VOLTAR";
+    DrawText(back, panelW / 2 - MeasureText(back, fs + 2) / 2, viewBot + footH / 2 - fs / 2, fs + 2, WHITE);
+    DrawText("arraste a direita para girar o personagem", panelW + 16, H - fs - 14, fs - 2, Color{200, 205, 220, 255});
+    if (tap && hit(tapPos, 12, viewBot + 6, panelW - 24, footH - 12)) return true;
+    if (IsKeyPressed(KEY_ESCAPE)) return true;
+    return false;
 }
