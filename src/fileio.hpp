@@ -7,7 +7,26 @@
 
 #include "raylib.h"
 
-// Lê um arquivo inteiro (usa o carregador do raylib, que também funciona dentro do APK no Android).
+#if defined(PLATFORM_ANDROID)
+#include <android/asset_manager.h>
+#include <android_native_app_glue.h>
+extern "C" struct android_app* GetAndroidApp(void);
+#endif
+
+// No Android os assets ficam dentro do APK, onde FileExists() sempre falha.
+inline bool AssetExists(const std::string& path) {
+#if defined(PLATFORM_ANDROID)
+    struct android_app* app = GetAndroidApp();
+    if (app && app->activity && app->activity->assetManager) {
+        AAsset* a = AAssetManager_open(app->activity->assetManager, path.c_str(), AASSET_MODE_UNKNOWN);
+        if (a) { AAsset_close(a); return true; }
+    }
+    return false;
+#else
+    return FileExists(path.c_str());
+#endif
+}
+
 inline std::vector<uint8_t> ReadAllBytes(const std::string& path) {
     int n = 0;
     unsigned char* d = LoadFileData(path.c_str(), &n);
@@ -19,7 +38,6 @@ inline std::vector<uint8_t> ReadAllBytes(const std::string& path) {
     return v;
 }
 
-// Lê um valor em `off` sem problemas de alinhamento.
 template <class T>
 inline T ReadAt(const std::vector<uint8_t>& v, size_t off) {
     T x{};
@@ -27,7 +45,6 @@ inline T ReadAt(const std::vector<uint8_t>& v, size_t off) {
     return x;
 }
 
-// Lê um arquivo de texto e devolve as linhas não vazias.
 inline std::vector<std::string> ReadLines(const std::string& path) {
     std::vector<std::string> out;
     char* txt = LoadFileText(path.c_str());
