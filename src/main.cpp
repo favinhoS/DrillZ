@@ -15,6 +15,7 @@
 
 #include "audio.hpp"
 #include "enemies.hpp"
+#include "fileio.hpp"
 #include "input.hpp"
 #include "mp.hpp"
 #include "map_sf.hpp"
@@ -27,6 +28,30 @@
 #include "vehicle.hpp"
 #include "weapons.hpp"
 #include "zombies.hpp"
+
+// Mostra o erro na tela (e no log) em vez de fechar o app sem explicar - útil no celular, onde não há console.
+static int ShowFatal(const std::string& msg) {
+    TraceLog(LOG_ERROR, "FATAL: %s", msg.c_str());
+    while (!WindowShouldClose()) {
+        BeginDrawing();
+        ClearBackground(Color{20, 0, 0, 255});
+        int W = GetScreenWidth(), H = GetScreenHeight();
+        int fs = H / 22 < 18 ? 18 : H / 22;
+        DrawText("Drill Z - erro ao iniciar", 20, 20, fs + 6, Color{255, 90, 90, 255});
+        // quebra o texto em linhas de ~W/(fs*0.55) caracteres
+        size_t per = (size_t)((W - 40) / (fs * 0.55f));
+        if (per < 20) per = 20;
+        int y = 30 + fs * 2;
+        for (size_t i = 0; i < msg.size(); i += per) {
+            DrawText(msg.substr(i, per).c_str(), 20, y, fs, WHITE);
+            y += fs + 6;
+        }
+        DrawText("Tire um print desta tela e envie.", 20, H - fs * 2, fs, Color{255, 200, 80, 255});
+        EndDrawing();
+    }
+    CloseWindow();
+    return 1;
+}
 
 static void DrawCrosshair(bool hit, float spread) {
     int cx = GetScreenWidth() / 2, cy = GetScreenHeight() / 2;
@@ -58,33 +83,29 @@ int main(int argc, char** argv) {
     SetTargetFPS(60);
     rlSetClipPlanes(0.2, 2500.0);
 
-    if (!FileExists((root + "/map_sf/meta.txt").c_str())) root = std::string(GetApplicationDirectory()) + "assets";
+#if !defined(PLATFORM_ANDROID)
+    // No PC: se "assets" não está na pasta atual, procura ao lado do executável.
+    // No Android os assets ficam dentro do APK e "assets" já é o caminho certo.
+    if (!AssetExists(root + "/map_sf/meta.txt")) root = std::string(GetApplicationDirectory()) + "assets";
+#endif
 
     MapSF map;
     if (!map.Load(root + "/map_sf")) {
-        TraceLog(LOG_ERROR, "Falha ao carregar o mapa. Rode a partir da raiz do projeto ou passe a pasta assets como argumento.");
-        CloseWindow();
-        return 1;
+        return ShowFatal(std::string("Falha ao carregar o mapa (map_sf).") + " Pasta de assets: " + root);
     }
     Player player;
     if (!player.Load(root + "/player")) {
-        TraceLog(LOG_ERROR, "Falha ao carregar o player (assets/player). Rode tools/extract_assets.py de novo.");
-        CloseWindow();
-        return 1;
+        return ShowFatal(std::string("Falha ao carregar o player.") + " Pasta de assets: " + root);
     }
     CarSystem cars;
     if (!cars.Load(root + "/cars")) {
-        TraceLog(LOG_ERROR, "Falha ao carregar os carros (assets/cars). Rode tools/extract_assets.py de novo.");
-        CloseWindow();
-        return 1;
+        return ShowFatal(std::string("Falha ao carregar os carros.") + " Pasta de assets: " + root);
     }
     WeaponSystem weapons;
     weapons.Init();
     ZombieSystem zombies;
     if (!zombies.Load(root, map)) {
-        TraceLog(LOG_ERROR, "Falha ao carregar os zumbis (assets/zombies). Rode tools/extract_assets.py de novo.");
-        CloseWindow();
-        return 1;
+        return ShowFatal(std::string("Falha ao carregar os zumbis.") + " Pasta de assets: " + root);
     }
 
     float sx = map.house.x, sz = map.house.z;
@@ -106,9 +127,7 @@ int main(int argc, char** argv) {
     cam.projection = CAMERA_PERSPECTIVE;
     EnemySystem enemies;
     if (!enemies.Load(root + "/player", map, &zombies.nav(), &weapons)) {
-        TraceLog(LOG_ERROR, "Falha ao carregar os inimigos (assets/player).");
-        CloseWindow();
-        return 1;
+        return ShowFatal(std::string("Falha ao carregar os inimigos.") + " Pasta de assets: " + root);
     }
     WorldItems world;
     world.Init(map, &weapons);
