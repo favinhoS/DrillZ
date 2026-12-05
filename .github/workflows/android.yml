@@ -12,6 +12,11 @@ jobs:
   android:
     name: Build Android APK
     runs-on: ubuntu-latest
+
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
       - name: Baixar o código do repositório
         uses: actions/checkout@v4
@@ -22,13 +27,25 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Configurar Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Instalar SDK, NDK e CMake necessários
+      - name: Preparar Android SDK
         run: |
-          yes | sdkmanager --licenses
-          sdkmanager --install \
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          fi
+
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "ERRO: sdkmanager não encontrado"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses
+
+          "$SDKMANAGER" --install \
+            "platform-tools" \
             "platforms;android-34" \
             "build-tools;34.0.0" \
             "ndk;26.1.10909125" \
@@ -47,17 +64,17 @@ jobs:
           test -f CMakeLists.txt
           test -d assets
           test -d src
-          echo "Estrutura correta: projeto na raiz do repositório."
+          echo "Estrutura correta!"
 
-      - name: Copiar assets para o APK
+      - name: Preparar arquivos do jogo
         working-directory: android
         run: bash ./prepare_assets.sh
 
-      - name: Compilar APK de teste
+      - name: Compilar APK
         working-directory: android
         run: gradle --no-daemon :app:assembleDebug
 
-      - name: Publicar APK para download
+      - name: Disponibilizar APK
         uses: actions/upload-artifact@v4
         with:
           name: DrillZ-debug-apk
