@@ -1,5 +1,6 @@
 #include "map_sf.hpp"
 
+#include "fileio.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
