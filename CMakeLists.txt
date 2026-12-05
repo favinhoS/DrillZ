@@ -1,43 +1,77 @@
-cmake_minimum_required(VERSION 3.16)
-project(DrillZ LANGUAGES C CXX)
+cmake_minimum_required(VERSION 3.18)
+project(drillz LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include(FetchContent)
+
+set(PLATFORM Android CACHE STRING "" FORCE)
+set(GRAPHICS GRAPHICS_API_OPENGL_ES3 CACHE STRING "" FORCE)
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+
 FetchContent_Declare(
     raylib
     GIT_REPOSITORY https://github.com/raysan5/raylib.git
     GIT_TAG 5.5
     GIT_SHALLOW TRUE
 )
+
 FetchContent_MakeAvailable(raylib)
 
-add_executable(drillz
-    src/main.cpp
-    src/map_sf.cpp
-    src/character.cpp
-    src/player.cpp
-    src/vehicle.cpp
-    src/weapons.cpp
-    src/input.cpp
-    src/peoplenav.cpp
-    src/zombies.cpp
-    src/enemies.cpp
-    src/world.cpp
-    src/audio.cpp
-    src/save.cpp
-    src/ui.cpp
-    src/net.cpp
-    src/mp.cpp
-)
-target_link_libraries(drillz PRIVATE raylib)
-if(WIN32)
-    target_link_libraries(drillz PRIVATE ws2_32)
+get_filename_component(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../.." ABSOLUTE)
+set(S "${ROOT}/src")
+
+set(NATIVE_APP_GLUE "${CMAKE_ANDROID_NDK}/sources/android/native_app_glue")
+
+if(NOT EXISTS "${NATIVE_APP_GLUE}/android_native_app_glue.h")
+    message(FATAL_ERROR "android_native_app_glue.h não encontrado no NDK")
 endif()
 
-# Copia os assets para ao lado do executável (alternativa: rodar da raiz do projeto)
-add_custom_command(TARGET drillz POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-            ${CMAKE_SOURCE_DIR}/assets $<TARGET_FILE_DIR:drillz>/assets)
+add_library(native_app_glue STATIC
+    "${NATIVE_APP_GLUE}/android_native_app_glue.c"
+)
+
+target_include_directories(native_app_glue PUBLIC
+    "${NATIVE_APP_GLUE}"
+)
+
+add_library(drillz SHARED
+    ${S}/main.cpp
+    ${S}/map_sf.cpp
+    ${S}/character.cpp
+    ${S}/player.cpp
+    ${S}/vehicle.cpp
+    ${S}/weapons.cpp
+    ${S}/input.cpp
+    ${S}/peoplenav.cpp
+    ${S}/zombies.cpp
+    ${S}/enemies.cpp
+    ${S}/world.cpp
+    ${S}/audio.cpp
+    ${S}/save.cpp
+    ${S}/ui.cpp
+    ${S}/net.cpp
+    ${S}/mp.cpp
+)
+
+target_include_directories(drillz PRIVATE
+    "${S}"
+    "${NATIVE_APP_GLUE}"
+)
+
+target_compile_definitions(drillz PRIVATE PLATFORM_ANDROID)
+
+set(CMAKE_SHARED_LINKER_FLAGS
+    "${CMAKE_SHARED_LINKER_FLAGS} -u ANativeActivity_onCreate"
+)
+
+target_link_libraries(drillz PRIVATE
+    raylib
+    native_app_glue
+    log
+    android
+    EGL
+    GLESv3
+    OpenSLES
+)
