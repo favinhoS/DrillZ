@@ -21,6 +21,7 @@
 #include "map_sf.hpp"
 #include "player.hpp"
 #include "save.hpp"
+#include "tpcam.hpp"
 #include "ui.hpp"
 #include "world.hpp"
 #include "raylib.h"
@@ -136,7 +137,7 @@ int main(int argc, char** argv) {
     InputSystem input(touchMode);
     Camera3D cam{};
     cam.up = {0, 1, 0};
-    cam.fovy = 65;
+    cam.fovy = TpCamera::kBaseFov;
     cam.projection = CAMERA_PERSPECTIVE;
     EnemySystem enemies;
     if (!enemies.Load(root + "/player", map, &zombies.nav(), &weapons)) {
@@ -163,16 +164,20 @@ int main(int argc, char** argv) {
     float outScroll = 0, outYaw = 0.35f;
     const bool hasSave = LoadGame(savePath).valid;
 
-    float camYaw = 0.0f, camPitch = 0.35f;
+    float camYaw = 0.0f, camPitch = 0.0f;            // rotação da câmera a pé; camPitch > 0 = olhando para cima (como o P.pitch do JS)
     float camYawS = 0.0f, orbY = 0.0f, orbP = 0.0f;  // câmera de perseguição (no carro)
     float adsK = 0.0f;                               // 0..1 suavizado da mira
+    TpCamera tpc;                                    // câmera 3ª pessoa por cima do ombro (porte do tpPose() do HTML)
+    bool tpInit = false;                             // false = a câmera a pé precisa de Reset (vem do menu / carro / câmera livre)
     bool freeCam = false, showBoxes = false, showMarkers = false;
     int myCar = -1;
     float doorTimer = 0;
     int doorCar = -1, doorSide = 0;
     std::string toast;
     float toastT = 0;
-    bool haveHeld = false;
+    bool haveHeld = false;    // arma na mão visível (câmera a pé com o corpo à vista)
+    bool armedHud = false;    // a pé com arma: mostra mira, munição, fôlego (mesmo com a câmera colada na parede / na luneta)
+    bool hideSelf = false;    // câmera colada em parede/chão ou na luneta: o JS esconde o personagem
     M4 heldM = M4Identity();
 
     // ---------- estado do jogador, modos, loja e save ----------
@@ -232,7 +237,8 @@ int main(int argc, char** argv) {
             }
             weapons.Select(0);
         }
-        camYaw = 0; camPitch = 0.35f;
+        camYaw = 0; camPitch = 0;
+        tpInit = false;
         inMenu = false;
         if (!touchMode) DisableCursor();
     };
@@ -511,6 +517,7 @@ int main(int argc, char** argv) {
                     }
                     player.LeaveSeat(map, ox, oz, c.yaw);
                     camYaw = camYawS;
+                    camPitch = -0.12f;  // como o JS ao sair do carro
                     c.occupied = false;
                     c.doorGoal[side] = CarSystem::kDoorOpen;
                     doorCar = myCar; doorSide = side; doorTimer = 0.8f;
@@ -533,7 +540,10 @@ int main(int argc, char** argv) {
 
         // ---------- player + câmera + armas ----------
         haveHeld = false;
+        armedHud = false;
+        hideSelf = false;
         if (freeCam) {
+            tpInit = false;
             float sp = (IsKeyDown(KEY_LEFT_SHIFT) ? 60.0f : 15.0f) * dt;
             Vector3 mv = {((IsKeyDown(KEY_W) ? 1.f : 0.f) - (IsKeyDown(KEY_S) ? 1.f : 0.f)) * sp,
                           ((IsKeyDown(KEY_D) ? 1.f : 0.f) - (IsKeyDown(KEY_A) ? 1.f : 0.f)) * sp,
@@ -543,6 +553,7 @@ int main(int argc, char** argv) {
         } else if (myCar >= 0) {
             Car& c = cars.At(myCar);
             const CarModel& M = *c.model;
+            tpInit = false;
             V3 seat = M4Point(cars.BaseMatrix(c), V3{M.seat.x, M.seat.y - 0.49f, M.seat.z - 0.04f});
             player.UpdateSeated(dt, seat, c.yaw);
 
@@ -564,57 +575,58 @@ int main(int argc, char** argv) {
             adsK = 0;
             weapons.Update(dt, map, &cars, enemyHit);
         } else {
-            camYaw -= in.lookDX;
-            camPitch += in.lookDY;
-            camPitch = std::fmax(-0.35f, std::fmin(1.25f, camPitch));
+            // sensibilidade como no JS: proporcional ao FOV e 30% mais lenta mirando (ST.sensA = 0,7)
+            const float sens = (tpc.fov() / TpCamera::kBaseFov) * (adsK > 0.5f ? 0.7f : 1.0f);
+            camYaw -= in.lookDX * sens;
+            camPitch = std::fmax(-1.1f, std::fmin(1.1f, camPitch - in.lookDY * sens));  // arrastar para baixo = olhar para baixo
 
             const bool armed = weapons.Count() > 0 && !player.dead;
             const bool melee = armed && weapons.Def().melee;
+            const bool sniper = armed && !melee && std::strcmp(weapons.Def().key, "snip") == 0;
             adsK += ((armed && !melee && in.adsHeld ? 1.f : 0.f) - adsK) * std::fmin(1.0f, dt * 10.0f);
-            bool aimFacing = armed && !melee && (in.adsHeld || in.fireHeld || weapons.SinceShot() < 1.5f);
-            player.Update(dt, in, camYaw, map, aimFacing);
+            // aimM do JS: mirando, atirando ou atirou há menos de 1,5 s -> o corpo gira para onde a câmera olha e a arma sobe
+            const bool aimOn = armed && ((!melee && in.adsHeld) || in.fireHeld || weapons.SinceShot() < 1.5f);
+            const float vyBefore = player.vy();
+            const bool airBefore = !player.onGround();
+            player.Update(dt, in, camYaw, map, aimOn);
 
-            // câmera por cima do ombro: ao mirar aproxima e fecha o FOV (ads do JS)
-            const float camDist = 5.0f - 1.8f * adsK;
-            cam.fovy = 65 - 15 * adsK;
-            float px = player.pos.x, py = player.pos.y + 1.5f, pz = player.pos.z;
-            float cp = std::cos(camPitch), sp2 = std::sin(camPitch);
-            cam.target = {px, py, pz};
-            cam.position = {px + std::sin(camYaw) * camDist * cp, py + camDist * sp2, pz + std::cos(camYaw) * camDist * cp};
-            float minY = map.HeightAt(cam.position.x, cam.position.z) + 0.6f;  // não entra no chão
-            if (cam.position.y < minY) cam.position.y = minY;
+            // ---- câmera 3ª pessoa por cima do ombro (tpPose do HTML): olho + recuo/ombro/altura, FOV, colisão com chão/prédios ----
+            if (!tpInit) { tpc.Reset(map, player.pos, cam.fovy); tpInit = true; }
+            TpCamera::In ci;
+            ci.pos = player.pos; ci.yaw = camYaw; ci.pitch = camPitch; ci.ads = adsK;
+            ci.crouch = player.crouched(); ci.sprint = player.sprinting(); ci.sniper = sniper;
+            ci.landed = airBefore && player.onGround() && vyBefore - PlayerCfg::kGravity * std::fmin(dt, 0.1f) < -5.0f;
+            tpc.Update(dt, ci, map);
+            cam.position = {tpc.pos().x, tpc.pos().y, tpc.pos().z};
+            cam.target = {tpc.pos().x + tpc.fwd().x, tpc.pos().y + tpc.fwd().y, tpc.pos().z + tpc.fwd().z};  // mesma rotação do olho
+            cam.fovy = tpc.fov();
+            hideSelf = !tpc.bodyVisible();
+            armedHud = armed;
 
             if (armed) {
-                // ponto que o centro da tela cobre; a arma aponta da mão até lá
-                V3 cdir{cam.target.x - cam.position.x, cam.target.y - cam.position.y, cam.target.z - cam.position.z};
-                float cl = std::sqrt(cdir.x * cdir.x + cdir.y * cdir.y + cdir.z * cdir.z);
-                cdir = {cdir.x / cl, cdir.y / cl, cdir.z / cl};
-                V3 aim = WeaponSystem::AimPoint(V3{cam.position.x, cam.position.y, cam.position.z}, cdir, camDist, map, &cars);
-                V3 hand = player.HandWorld();
-                V3 d{aim.x - hand.x, aim.y - hand.y, aim.z - hand.z};
-                float dl = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
-                if (dl < 1e-3f) d = {-std::sin(camYaw), 0, -std::cos(camYaw)}, dl = 1;
-                d = {d.x / dl, d.y / dl, d.z / dl};
-                float gunYaw = std::atan2(-d.x, -d.z), gunPitch = std::asin(std::fmax(-1.f, std::fmin(1.f, d.y)));
-                // braços por IK segurando a arma (e a animação de recarregar, como no HTML)
+                // ponto que o centro da tela cobre (MPX.aim do JS): raio a partir da câmera, 0,4 m depois do olho
+                V3 aim = WeaponSystem::AimPoint(V3{cam.position.x, cam.position.y, cam.position.z}, tpc.fwd(), tpc.aimStart(), map, &cars);
+                // tronco + braços por IK segurando a arma (e a animação de recarregar, como no HTML)
                 Player::HoldPose hp2;
-                hp2.yaw = gunYaw; hp2.pitch = gunPitch; hp2.ads = adsK; hp2.melee = melee;
+                hp2.dt = dt; hp2.camYaw = camYaw; hp2.look = camPitch; hp2.aimOn = aimOn; hp2.melee = melee;
                 if (weapons.ReloadLeft() > 0 && weapons.Def().reloadTime > 0.01f)
                     hp2.reload = std::fmax(0.f, std::fmin(1.f, 1.f - weapons.ReloadLeft() / weapons.Def().reloadTime));
+                if (melee && weapons.SinceShot() < 0.28f) hp2.swing = weapons.SinceShot() / 0.28f;  // swT do JS: 0,28 s
                 player.ApplyHold(hp2);
-                hand = player.HandWorld();
                 float bumpP = 0, bumpR = 0;
                 Player::ReloadBump(hp2.reload, bumpP, bumpR);
-                heldM = weapons.HeldMatrix(hand, gunYaw, gunPitch + bumpP, bumpR);
-                haveHeld = true;
+                heldM = weapons.HeldMatrix(player.HandWorld(), player.holdYaw(), player.holdPitch() + bumpP, bumpR);
+                haveHeld = !hideSelf;
+                // o tiro sai do cano e converge no ponto mirado; com o corpo escondido (câmera na parede / luneta) sai do olho
+                V3 muz = haveHeld ? weapons.MuzzleWorld(heldM) : tpc.eye();
                 if (in.fireHeld) {
-                    FireResult fr = weapons.Fire(weapons.MuzzleWorld(heldM), aim, adsK, player.crouched());
+                    FireResult fr = weapons.Fire(muz, aim, adsK, player.crouched());
                     if (fr.fired) {
                         audio.Play(fr.melee ? GameAudio::kSwish : GameAudio::kShot, fr.melee ? 0.5f : 0.6f, 0.92f + 0.16f * (float)GetRandomValue(0, 100) / 100.0f);
-                        if (!fr.melee) enemies.Hear(player.pos.x, player.pos.z, gunYaw);
+                        if (!fr.melee) enemies.Hear(player.pos.x, player.pos.z, std::atan2(-(aim.x - muz.x), -(aim.z - muz.z)));
                     }
                     if (fr.fired && !fr.melee) {
-                        camPitch = std::fmax(-0.35f, std::fmin(1.25f, camPitch - fr.kickPitch));  // recuo: a mira sobe
+                        camPitch = std::fmax(-1.1f, std::fmin(1.1f, camPitch + fr.kickPitch));  // recuo: a mira sobe
                         camYaw += fr.kickYaw;
                     }
                 }
@@ -661,7 +673,7 @@ int main(int argc, char** argv) {
         BeginMode3D(dcam);
         map.Draw();
         cars.Draw();
-        player.Draw();
+        if (!hideSelf) player.Draw();
         zombies.Draw(dcam, (float)GetTime());
         enemies.Draw((float)GetTime());
         mp.Draw();
@@ -756,8 +768,16 @@ int main(int argc, char** argv) {
             char buf[48];
             std::snprintf(buf, sizeof(buf), "%d km/h", (int)std::fabs(cars.At(myCar).v * 3.6f));
             DrawText(buf, W / 2 - 40, H - 50, 28, WHITE);
-        } else if (haveHeld) {
-            DrawCrosshair(weapons.hitMarkT > 0, weapons.Def().spread * (1.f - adsK * 0.65f));
+        } else if (armedHud) {
+            if (tpc.scoped()) {
+                // luneta do sniper (#scope do HTML): tudo preto fora de um círculo de 30,5% do menor lado, com a cruz fina
+                const float R = std::fmin((float)W, (float)H) * 0.305f, cxs = W * 0.5f, cys = H * 0.5f;
+                DrawRing(Vector2{cxs, cys}, R, std::sqrt((float)W * W + (float)H * H) * 0.5f + 4.0f, 0.0f, 360.0f, 96, BLACK);
+                DrawRectangle((int)(cxs - R), (int)cys, (int)(2 * R), 1, BLACK);
+                DrawRectangle((int)cxs, (int)(cys - R), 1, (int)(2 * R), BLACK);
+            } else {
+                DrawCrosshair(weapons.hitMarkT > 0, weapons.Def().spread * (1.f - adsK * 0.65f));
+            }
             const WeaponDef& wd = weapons.Def();
             const WeaponState& ws = weapons.State();
             char buf[96];

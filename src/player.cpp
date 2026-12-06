@@ -17,7 +17,10 @@ bool Player::Load(const std::string& playerDir) {
     cDriving_ = ch_.ClipIndex("Driving");
     rightHand_ = ch_.NodeByName("RightHand");
     leftHand_ = ch_.NodeByName("LeftHand");
+    spine0_ = ch_.NodeByName("Spine");
+    spine1_ = ch_.NodeByName("Spine1");
     spine2_ = ch_.NodeByName("Spine2");
+    head_ = ch_.NodeByName("Head");
     rArm_ = ch_.NodeByName("RightArm");
     rFore_ = ch_.NodeByName("RightForeArm");
     lArm_ = ch_.NodeByName("LeftArm");
@@ -49,6 +52,8 @@ void Player::Spawn(const MapSF& map, float x, float z, float yawIn) {
     sta_ = 100;
     sprLock_ = 0;
     spr_ = false;
+    tw_ = aks_ = 0;
+    back_ = false;
 }
 
 static float Wrap(float t, float dur) {
@@ -123,9 +128,29 @@ void Player::Update(float dt, const InputState& in, float camYaw, const MapSF& m
         pos.y = gy;
     }
 
-    // ---------- direção do corpo ----------
-    if (!dead && aimFacing) yaw += AngDiff(yaw, camYaw) * std::min(1.0f, dt * 9.0f);  // mirando: corpo para onde a câmera olha
-    else if (!dead && sp_ > 1.0f) yaw += AngDiff(yaw, md_) * std::min(1.0f, dt * 9.0f);
+    // ---------- direção do corpo (drv() do JS) ----------
+    // mirando: corpo para onde a câmera olha (andando de lado, vira 60% para o lado do movimento);
+    // sem mirar: anda de frente para onde se move; parado, fica como está.
+    if (!dead) {
+        float ty = yaw;
+        if (aimFacing) {
+            if (sp_ > 1.0f) {
+                float rel = AngDiff(camYaw, md_);
+                ty = std::fabs(rel) < 1.9f ? camYaw + rel * 0.6f : camYaw;
+            } else {
+                ty = camYaw;
+            }
+        } else if (sp_ > 1.0f) {
+            ty = md_;
+        }
+        yaw += AngDiff(yaw, ty) * std::min(1.0f, dt * (aimFacing ? 14.0f : 9.0f));
+    }
+    if (sp_ > 1.0f) {  // de costas em relação ao movimento (ex.: mirando e recuando): anima as pernas ao contrário
+        float ph = std::fabs(AngDiff(yaw, md_));
+        if (ph > 2.0f) back_ = true;
+        else if (ph < 1.7f) back_ = false;
+    }
+    const float dir = back_ ? -1.f : 1.f;
 
     // ---------- pesos das animações (mesmas fórmulas do JS) ----------
     const float u = sp_;
@@ -169,9 +194,9 @@ void Player::Update(float dt, const InputState& in, float camYaw, const MapSF& m
     auto adv = [&](int c, float scale) { times_[c] = Wrap(times_[c] + dt * scale, ch_.ClipDuration(c)); };
     adv(cIdle_, 1.f);
     adv(cCrIdle_, 1.f);
-    adv(cWalk_, std::min(1.9f, std::max(0.6f, 0.55f + u * 0.4f)));
-    adv(cRun_, std::min(2.2f, std::max(0.9f, 0.85f + 0.14f * u)));
-    adv(cCrWalk_, std::min(1.6f, std::max(0.6f, 0.5f + u * 0.45f)));
+    adv(cWalk_, dir * std::min(1.9f, std::max(0.6f, 0.55f + u * 0.4f)));
+    adv(cRun_, dir * std::min(2.2f, std::max(0.9f, 0.85f + 0.14f * u)));
+    adv(cCrWalk_, dir * std::min(1.6f, std::max(0.6f, 0.5f + u * 0.45f)));
     times_[cJump_] = std::min(jumpTime, ch_.ClipDuration(cJump_));
     times_[cDie_] = std::min(dieTime, ch_.ClipDuration(cDie_));
 
@@ -199,18 +224,46 @@ static float Lerp1(float a, float b, float t) { return a + (b - a) * t; }
 void Player::ApplyHold(const HoldPose& h) {
     magVis_ = false;
     if (seated_ || dead || spine2_ < 0 || rArm_ < 0 || rFore_ < 0 || rightHand_ < 0) return;
-    const float sc = 1.0f, psi = h.yaw, ak = h.ads;
+    const float dt = std::min(0.1f, std::max(0.0001f, h.dt));
+    const float sc = 1.0f;
+
+    // aks_ = mira suavizada (st.aks do JS). Mirando/atirando o tronco gira para a câmera, no máximo 1,3 rad em
+    // relação ao corpo (st.tw); sem mirar, a torção volta a 0 e os braços ficam na frente do corpo.
+    aks_ += ((h.aimOn ? 1.f : 0.f) - aks_) * std::min(1.0f, dt * 10.0f);
+    const float ak = aks_;
+    const float twT = h.aimOn ? std::max(-1.3f, std::min(1.3f, AngDiff(yaw, h.camYaw))) : 0.f;
+    tw_ += (twT - tw_) * std::min(1.0f, dt * 14.0f);
+    const float psi = yaw + tw_;  // direção do tronco = direção da arma
+    const float look = std::max(-1.2f, std::min(1.2f, h.look));
+    ch_.TwistTorso(spine0_, spine1_, spine2_, head_, tw_, look * (0.5f + 0.5f * ak), psi, yaw);
+
+    // inclinação da arma: sobe com a mira da câmera; abaixada (-0,55 rad) quando não está mirando; corpo a corpo -0,3 + golpe
+    float gpBase = h.look * ak - 0.55f * (1 - ak);
+    if (h.melee) gpBase = -0.3f - (h.swing >= 0 ? std::sin(h.swing * kPi) * 1.3f : 0.f);
     float gpx = 0, roll = 0;
     ReloadBump(h.reload, gpx, roll);
-    const float gp = h.pitch + gpx;
-    const V3 Sp = ch_.NodeWorldPos(spine2_, pos, yaw, sc);
+    const float gp = gpBase + gpx;
+    holdYaw_ = psi;
+    holdPitch_ = gpBase;
+    const V3 Sp = ch_.NodeWorldPos(spine2_, pos, yaw, sc);  // depois da torção do tronco
 
     // rotação da arma: Ry(psi) * Rx(gp) * Rz(roll)  (THREE.Euler 'YXZ')
     M4 RG = M4Mul(M4RotY(psi), M4Mul(M4RotX(gp), M4RotZ(roll)));
     auto G = [&](const V3& o) { return M4Dir(RG, o); };
 
     float rx = Lerp1(0.14f, 0.09f, ak), ry = Lerp1(-0.2f, -0.03f, ak), rz = Lerp1(-0.2f, -0.25f, ak);
-    if (h.melee) { rx = 0.2f; ry = -0.3f; rz = -0.25f; }
+    if (h.melee) {
+        rx = 0.2f; ry = -0.3f; rz = -0.25f;
+        if (h.swing >= 0) {
+            if (h.swing < 0.3f) {
+                float a = h.swing / 0.3f;
+                rx = Lerp1(0.2f, 0.3f, a); ry = Lerp1(-0.3f, 0.22f, a); rz = Lerp1(-0.25f, -0.1f, a);
+            } else {
+                float b = SmoothStep(0, 1, (h.swing - 0.3f) / 0.7f);
+                rx = Lerp1(0.3f, -0.2f, b); ry = Lerp1(0.22f, -0.4f, b); rz = Lerp1(-0.1f, -0.55f, b);
+            }
+        }
+    }
     V3 Rw = Add3(Sp, RotY3({rx, ry, rz}, psi));
     V3 Gp = h.melee ? Rw : Add3(Rw, G({0, 0.08f, -0.06f}));
     V3 poleR = RotY3({0.5f, -1, 0.35f}, psi), poleL = RotY3({-0.5f, -1, 0.35f}, psi);
@@ -278,4 +331,6 @@ void Player::LeaveSeat(const MapSF& map, float x, float z, float yawOut) {
     sp_ = 0;
     landT_ = 9;
     cb_ = jw_ = dw_ = 0;
+    tw_ = aks_ = 0;
+    back_ = false;
 }

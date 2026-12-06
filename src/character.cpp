@@ -456,6 +456,29 @@ void Character::RotateBoneWorld(int node, const Q4& q) {
     ComputeWorld();
 }
 
+namespace {
+Q4 QAxisAngle(const V3& a, float ang) {
+    float s = std::sin(ang * 0.5f);
+    return {a.x * s, a.y * s, a.z * s, std::cos(ang * 0.5f)};
+}
+}  // namespace
+
+void Character::TwistTorso(int sp0, int sp1, int sp2, int head, float tw, float lk, float psi, float yaw) {
+    if (!loaded_) return;
+    // eixos do mundo do jogo -> espaço do modelo (mesma conta de ReachWorld: o modelo gira yaw + PI)
+    const float th = yaw + kPi, cs = std::cos(th), sn = std::sin(th);
+    auto toModel = [&](const V3& a) { return V3{a.x * cs - a.z * sn, a.y, a.x * sn + a.z * cs}; };
+    const V3 Y = toModel({0, 1, 0}), AX = toModel({std::cos(psi), 0, -std::sin(psi)});  // AX = "direita" do tronco
+    const int bs[3] = {sp0, sp1, sp2};
+    const float ws[3] = {0.28f, 0.32f, 0.3f};
+    for (int i = 0; i < 3; i++) {
+        if (bs[i] < 0) continue;
+        Q4 q1 = QAxisAngle(Y, tw * ws[i]);
+        RotateBoneWorld(bs[i], QMul(QAxisAngle(AX, lk * 0.5f * ws[i] * 1.2f), q1));
+    }
+    if (head >= 0) RotateBoneWorld(head, QMul(QAxisAngle(AX, lk * 0.35f), QAxisAngle(Y, tw * 0.1f)));
+}
+
 // aimB: gira `bone` para que o vetor osso->filho aponte para `to`
 void Character::AimBone(int bone, int child, const V3& to, float frac) {
     V3 p0 = NodeModelPos(bone), p1 = NodeModelPos(child);
