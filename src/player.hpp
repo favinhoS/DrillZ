@@ -37,14 +37,21 @@ public:
     Character& character() { return ch_; }  // para vestir roupas (Character::Dress)
     V3 HandWorld() const;  // mão direita no mundo (onde a arma é segurada)
     V3 LeftHandWorld() const;
-    // Pose dos braços segurando a arma (porte do bloco "braços seguram a arma" de drv() do JS).
+    // Pose do tronco e dos braços segurando a arma (porte de "tronco" + "braços seguram a arma" de drv() do JS).
+    // A arma NÃO aponta mais direto para o ponto mirado: ela segue o corpo (yaw + torção limitada a ±1,3 rad),
+    // como no JS. Assim os braços nunca vão parar nas costas quando a câmera olha para o outro lado.
     struct HoldPose {
-        float yaw = 0, pitch = 0;  // direção da arma (mão -> ponto mirado)
-        float ads = 0;             // 0..1 mira suavizada
-        float reload = -1;         // progresso da recarga 0..1, -1 = nenhuma
+        float dt = 0.016f;
+        float camYaw = 0;       // para onde a câmera olha
+        float look = 0;         // pitch da câmera (rad, + = olhando para cima)
+        bool aimOn = false;     // mirando / atirando (aimM do JS): o tronco gira para a câmera e a arma sobe
+        float reload = -1;      // progresso da recarga 0..1, -1 = nenhuma
+        float swing = -1;       // golpe corpo a corpo 0..1, -1 = nenhum
         bool melee = false;
     };
     void ApplyHold(const HoldPose& h);
+    float holdYaw() const { return holdYaw_; }      // direção em que a arma aponta (psi do JS)
+    float holdPitch() const { return holdPitch_; }  // inclinação da arma (sem o "bump" da recarga)
     // bump da arma durante a recarga (gira/abaixa o cano): somar a pitch e usar como roll
     static void ReloadBump(float rl, float& pitchAdd, float& roll);
     bool magVisible() const { return magVis_; }
@@ -58,12 +65,17 @@ public:
     bool crouching = false;
     bool dead = false;
     float speed() const { return sp_; }
+    bool onGround() const { return onGround_; }
+    float vy() const { return vy_; }  // velocidade vertical (a câmera usa para o "tranco" ao pousar)
 
 private:
     Character ch_;
     // índices dos clips
     int rightHand_ = -1;
-    int spine2_ = -1, rArm_ = -1, rFore_ = -1, lArm_ = -1, lFore_ = -1, leftHand_ = -1;
+    int spine0_ = -1, spine1_ = -1, spine2_ = -1, head_ = -1, rArm_ = -1, rFore_ = -1, lArm_ = -1, lFore_ = -1, leftHand_ = -1;
+    float tw_ = 0, aks_ = 0;              // torção do tronco e mira suavizada (st.tw / st.aks do JS)
+    float holdYaw_ = 0, holdPitch_ = 0;
+    bool back_ = false;                   // andando de costas (anima as pernas ao contrário)
     bool magVis_ = false;
     V3 magPos_{};
     float sta_ = 100, sprLock_ = 0;

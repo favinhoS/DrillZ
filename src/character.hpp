@@ -46,6 +46,11 @@ public:
     void ReachWorld(int upper, int fore, int hand, const V3& target, const V3& pole, const V3& pos, float yaw, float scaleMul);
     void RefreshSkin();  // recalcula as matrizes de skinning depois de mexer nos ossos
 
+    // Torção do tronco + inclinação da mira (bloco "tronco" de drv() do JS): gira as 3 vértebras e a cabeça.
+    // tw = torção em relação ao corpo (rad); lk = pitch de mira (rad, + = olhando para cima);
+    // psi = direção do tronco no mundo (yaw + tw); yaw = yaw do corpo. Chame depois de SetPose e antes de ReachWorld.
+    void TwistTorso(int spine0, int spine1, int spine2, int head, float tw, float lk, float psi, float yaw);
+
 private:
     struct Node {
         int parent;
