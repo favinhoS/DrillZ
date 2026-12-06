@@ -1,0 +1,7 @@
+nmeshes 5
+ntex 5
+mesh 0 1019 4968
+mesh 1 1281 4026
+mesh 2 1584 6834
+mesh 3 1380 4740
+mesh 4 3159 7980
