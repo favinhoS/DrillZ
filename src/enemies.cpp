@@ -21,10 +21,21 @@ float Wrap(float t, float d) { if (d <= 0) return 0; t = std::fmod(t, d); return
 
 bool EnemySystem::Load(const std::string& playerDir, const MapSF& map, PeopleNav* nav, const WeaponSystem* weapons) {
     map_ = &map; nav_ = nav; wp_ = weapons;
-    if (!ch_.Load(playerDir)) return false;
+    {   // modelo do policial (GTA cop, já pesado para o esqueleto do CJ por tools/convert_cop.py); sem ele, usa o CJ
+        std::string copDir = playerDir;
+        size_t sl = copDir.find_last_of("/\\");
+        copDir = (sl == std::string::npos ? std::string() : copDir.substr(0, sl + 1)) + "cop";
+        if (!ch_.Load(playerDir, copDir)) {
+            TraceLog(LOG_WARNING, "Enemies: assets/cop nao encontrado, usando o modelo do CJ");
+            if (!ch_.Load(playerDir)) return false;
+        }
+    }
     cIdle_ = ch_.ClipIndex("Idle"); cWalk_ = ch_.ClipIndex("Walking"); cRun_ = ch_.ClipIndex("Running");
     cCrI_ = ch_.ClipIndex("Crouch_Idle"); cCrW_ = ch_.ClipIndex("Crouched_W"); cDie_ = ch_.ClipIndex("Die");
-    hand_ = ch_.NodeByName("RightHand");
+    hand_ = ch_.NodeByName("RightHand"); lHand_ = ch_.NodeByName("LeftHand");
+    sp0_ = ch_.NodeByName("Spine"); sp1_ = ch_.NodeByName("Spine1"); sp2_ = ch_.NodeByName("Spine2"); head_ = ch_.NodeByName("Head");
+    rArm_ = ch_.NodeByName("RightArm"); rFore_ = ch_.NodeByName("RightForeArm");
+    lArm_ = ch_.NodeByName("LeftArm"); lFore_ = ch_.NodeByName("LeftForeArm");
     if (cIdle_ < 0 || cWalk_ < 0 || cRun_ < 0 || cCrI_ < 0 || cCrW_ < 0 || cDie_ < 0) return false;
     weights_.assign(ch_.ClipCount(), 0.f);
     times_.assign(ch_.ClipCount(), 0.f);
@@ -147,6 +158,7 @@ void EnemySystem::ShootE(Enemy& e, bool run, bool hasT, float tx, float ty, floa
     float l = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
     v = {v.x / l * 20, v.y / l * 20, v.z / l * 20};
     b_.push_back({{ox, oy, oz}, v, 2.5f, 2.5f, 6 * e.dmg, -1});
+    e.fireT = .6f; e.kick = 1.f;
     if (d < 45 && onShot) onShot(std::max(.05f, .55f - d / 80));
 }
 
@@ -266,6 +278,8 @@ void EnemySystem::SquadTick(float dt) {
 // ---------------------------------------------------------------- IA de um inimigo ----------------------------------------------------------------
 void EnemySystem::UpdEnemy(Enemy& e, float dt) {
     if (e.flash > 0) e.flash -= dt;
+    if (e.fireT > 0) e.fireT -= dt;
+    e.kick = std::max(0.f, e.kick - dt * 7.f);
     if (e.dead) { e.t += dt; return; }
     const WT& W = kWT[e.type];
     e.cool -= dt * e.cdm;
@@ -657,6 +671,56 @@ void EnemySystem::Update(float dt, CarSystem* cars) {
     StepBullets(dt, cars);
 }
 
+namespace {
+V3 RotYv(const V3& v, float a) { float c = std::cos(a), s = std::sin(a); return {v.x * c + v.z * s, v.y, -v.x * s + v.z * c}; }
+V3 Addv(const V3& a, const V3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+V3 Lerpv(const V3& a, const V3& b, float t) { return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t}; }
+float Lp(float a, float b, float t) { return a + (b - a) * t; }
+}  // namespace
+
+// Pose de mira do policial: o tronco gira para o jogador, a mão direita segura a arma e a esquerda apoia (ou recarrega).
+// Sem alvo (patrulha / sem ter visto o jogador) a arma fica abaixada junto ao corpo. Usa o mesmo IK do jogador.
+void EnemySystem::AimPose(Enemy& e, const V3& pos, float dt, float& gunYaw, float& gunPitch) {
+    const bool crouched = e.cb > .5f;
+    const bool aimOn = e.chase && e.mode != kHide && e.rl <= 0;
+    e.ak += ((aimOn || e.fireT > 0 ? 1.f : 0.f) - e.ak) * std::min(1.f, dt * 10.f);
+    const float ak = e.ak;
+    float tdx = pv_.x - e.x, tdz = pv_.z - e.z;
+    float dist = std::sqrt(tdx * tdx + tdz * tdz);
+    float toT = std::atan2(-tdx, -tdz);
+    float twT = (aimOn || e.fireT > 0) && dist > .3f ? std::max(-1.3f, std::min(1.3f, AngDiff(e.yaw, toT))) : 0.f;
+    e.tw += (twT - e.tw) * std::min(1.f, dt * 14.f);
+    const float psi = e.yaw + e.tw;
+    float look = 0;
+    if (dist > .5f) {
+        float ty = pv_.y + (pv_.crouch ? .8f : 1.2f), sy = pos.y + (crouched ? .9f : 1.35f);
+        look = std::max(-.7f, std::min(.7f, std::atan2(ty - sy, dist)));
+    }
+    ch_.TwistTorso(sp0_, sp1_, sp2_, head_, e.tw, look * (.5f + .5f * ak), psi, e.yaw);
+
+    float gpBase = look * ak - .55f * (1 - ak);
+    float gp = gpBase + e.kick * .12f;  // coice: o cano sobe a cada tiro
+    gunYaw = psi; gunPitch = gp;
+    const V3 Sp = ch_.NodeWorldPos(sp2_, pos, e.yaw, 1.f);
+    M4 RG = M4Mul(M4RotY(psi), M4RotX(gp));
+    auto G = [&](const V3& o) { return M4Dir(RG, o); };
+    float rx = Lp(.14f, .09f, ak), ry = Lp(-.2f, -.03f, ak), rz = Lp(-.2f, -.25f, ak) + e.kick * .03f;
+    V3 Rw = Addv(Sp, RotYv({rx, ry, rz}, psi));
+    V3 Gp = Addv(Rw, G({0, .08f, -.06f}));
+    V3 poleR = RotYv({.5f, -1, .35f}, psi), poleL = RotYv({-.5f, -1, .35f}, psi);
+    ch_.ReachWorld(rArm_, rFore_, hand_, Rw, poleR, pos, e.yaw, 1.f);
+    auto lg = [&](float x, float y, float z) { return Addv(Gp, G({x, y, z})); };
+    V3 Lw = lg(0, -.045f, -.221f);
+    if (e.rl > 0) {  // recarga: mão esquerda vai ao cinto e volta
+        float tot = kWT[e.type].rl * 1.05f, ph = std::max(0.f, std::min(1.f, 1.f - e.rl / tot));
+        V3 Bu = Addv(Sp, RotYv({-.2f, -.34f, -.08f}, psi)), Mw = lg(0, -.14f, 0);
+        float a = ph < .25f ? SmoothStep(0, 1, ph / .25f) : ph > .75f ? 1.f - SmoothStep(0, 1, (ph - .75f) / .25f) : 1.f;
+        Lw = Lerpv(Lw, ph < .5f ? Bu : Mw, a);
+    }
+    ch_.ReachWorld(lArm_, lFore_, lHand_, Lw, poleL, pos, e.yaw, 1.f);
+    ch_.RefreshSkin();
+}
+
 void EnemySystem::Draw(float time) {
     if (!loaded_) return;
     (void)time;
@@ -687,11 +751,14 @@ void EnemySystem::Draw(float time) {
         float f = e.flash > 0 ? 1.f : 0.f;
         ch_.SetTint(kTint[e.type][0] + f * .6f, kTint[e.type][1] * (1 - f * .6f), kTint[e.type][2] * (1 - f * .6f));
         V3 pos{e.x, gy, e.z};
+        float gunYaw = e.yaw, gunPitch = 0.f;
+        const bool armed = e.dw < .5f && sp2_ >= 0 && rArm_ >= 0 && rFore_ >= 0 && lArm_ >= 0 && lFore_ >= 0 && lHand_ >= 0;
+        if (armed) AimPose(e, pos, dt, gunYaw, gunPitch);
         ch_.Draw(pos, e.yaw, 1.0f);
-        if (wp_) {
+        if (wp_ && e.dw < .85f) {
             int gun = e.type == 4 ? gunLmg_ : e.type == 3 ? gunSmg_ : e.type == 2 ? gunAk_ : gunPist_;
             V3 hand = ch_.NodeWorldPos(hand_, pos, e.yaw, 1.0f);
-            wp_->DrawModel(gun, wp_->HeldMatrix(hand, e.yaw, 0.f));
+            wp_->DrawModel(gun, wp_->HeldMatrix(hand, gunYaw, gunPitch));
         }
     }
     for (const auto& q : b_) DrawSphereEx(Vector3{q.p.x, q.p.y, q.p.z}, .05f, 4, 4, Color{255, 200, 60, 255});

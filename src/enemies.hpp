@@ -48,6 +48,7 @@ public:
         // animação
         float sm = 0, px = 0, pz = 0, crw = 0, cb = 0, dw = 0, tIdle = 0, tWalk = 0, tRun = 0, tCrI = 0, tCrW = 0;
         float flash = 0;
+        float fireT = 0, kick = 0, ak = 0, tw = 0;  // tempo desde o último tiro, coice, mira suavizada, torção do tronco
     };
 
     bool Load(const std::string& playerDir, const MapSF& map, PeopleNav* nav, const WeaponSystem* weapons);
@@ -105,6 +106,8 @@ private:
     const WeaponSystem* wp_ = nullptr;
     Character ch_;
     int cIdle_ = -1, cWalk_ = -1, cRun_ = -1, cCrI_ = -1, cCrW_ = -1, cDie_ = -1, hand_ = -1;
+    int lHand_ = -1, sp0_ = -1, sp1_ = -1, sp2_ = -1, head_ = -1, rArm_ = -1, rFore_ = -1, lArm_ = -1, lFore_ = -1;
+    void AimPose(Enemy& e, const V3& pos, float dt, float& gunYaw, float& gunPitch);  // tronco + braços na arma (porte compacto de Player::ApplyHold)
     std::vector<float> weights_, times_;
     std::vector<Enemy> e_;
     std::vector<Bullet> b_;

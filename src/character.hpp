@@ -16,7 +16,9 @@ public:
     // Altura do modelo no espaço do esqueleto = 3,29; o jogo reduz para 1,8 m (SC = 1.8/3.29).
     static constexpr float kScale = 1.8f / 3.29f;
 
-    bool Load(const std::string& dir);  // depois de InitWindow
+    // dir = esqueleto + clips (+ malhas, se meshDir vazio). meshDir = pasta de um modelo alternativo (ex.: assets/cop)
+    // já pesado para o mesmo esqueleto; nesse modo não há corpo/roupas/tom de pele do CJ. Depois de InitWindow.
+    bool Load(const std::string& dir, const std::string& meshDir = "");
     void Unload();
 
     int ClipIndex(const std::string& name) const;  // -1 se não existir

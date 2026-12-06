@@ -39,8 +39,10 @@ void SampleTrack(const std::vector<float>& times, const std::vector<float>& vals
 
 }  // namespace
 
-bool Character::Load(const std::string& dir) {
+bool Character::Load(const std::string& dir, const std::string& meshDir) {
     Unload();
+    const std::string md = meshDir.empty() ? dir : meshDir;  // malhas/texturas (esqueleto e clips sempre de dir)
+    const bool custom = !meshDir.empty();               // modelo alternativo (ex.: policial): sem corpo/roupas do CJ
 
     // ---------- esqueleto ----------
     auto sk = ReadAllBytes(dir + "/skeleton.bin");
@@ -103,12 +105,12 @@ bool Character::Load(const std::string& dir) {
 
     // ---------- malhas + texturas ----------
     int nmeshes = 0;
-    for (const auto& l : ReadLines(dir + "/player.txt")) {
+    for (const auto& l : ReadLines(md + "/player.txt")) {
         if (l.rfind("nmeshes ", 0) == 0) nmeshes = std::atoi(l.c_str() + 8);
     }
     meshes_.resize(nmeshes);
     for (int i = 0; i < nmeshes; i++) {
-        auto b = ReadAllBytes(dir + "/mesh" + std::to_string(i) + ".bin");
+        auto b = ReadAllBytes(md + "/mesh" + std::to_string(i) + ".bin");
         SkinMesh& sm = meshes_[i];
         sm.nv = ReadAt<int32_t>(b, 0);
         sm.ni = ReadAt<int32_t>(b, 4);
@@ -151,7 +153,7 @@ bool Character::Load(const std::string& dir) {
         sm.mesh = m;
 
         sm.mat = LoadMaterialDefault();
-        sm.tex = LoadTexture((dir + "/tex" + std::to_string(texIdx) + ".png").c_str());
+        sm.tex = LoadTexture((md + "/tex" + std::to_string(texIdx) + ".png").c_str());
         if (sm.tex.id > 0) {
             SetTextureWrap(sm.tex, TEXTURE_WRAP_REPEAT);
             SetTextureFilter(sm.tex, TEXTURE_FILTER_BILINEAR);
@@ -162,10 +164,10 @@ bool Character::Load(const std::string& dir) {
         sm.outC.resize(nv * 4);
         // malhas do corpo: 0 torso(+braços+mãos), 1 cabeça, 2 sapatos, 3 pernas
         static const int kBodyOf[4] = {0, 3, 4, 5};
-        if (i < 4) sm.body = kBodyOf[i];
-        if (i < 2) {
+        if (!custom && i < 4) sm.body = kBodyOf[i];
+        if (!custom && i < 2) {
             // corpo e cabeça: guarda a imagem original (RGBA) para trocar o tom de pele depois (UpdateTexture precisa de RGBA)
-            Image img = LoadImage((dir + "/tex" + std::to_string(texIdx) + ".png").c_str());
+            Image img = LoadImage((md + "/tex" + std::to_string(texIdx) + ".png").c_str());
             if (img.data) {
                 ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
                 Texture2D t2 = LoadTextureFromImage(img);
@@ -180,7 +182,7 @@ bool Character::Load(const std::string& dir) {
             }
         }
     }
-    SplitBody();
+    if (!custom) SplitBody();
     {   // textura branca 1x1 para as peças de cor lisa
         unsigned char* px = (unsigned char*)MemAlloc(4);
         px[0] = px[1] = px[2] = px[3] = 255;
