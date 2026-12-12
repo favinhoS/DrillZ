@@ -7,6 +7,7 @@
 #include "input.hpp"
 #include "map_sf.hpp"
 #include "math3d.hpp"
+#include "reload_anim.hpp"
 
 // Valores do jogo original (spdNow, stepPl): corrida 6, sprint 9,5, mirando 3,6, agachado 3; pulo 6,2; gravidade 18.
 // Estimado (não achei no JS): raio de colisão do player.
@@ -46,16 +47,21 @@ public:
         float look = 0;         // pitch da câmera (rad, + = olhando para cima)
         bool aimOn = false;     // mirando / atirando (aimM do JS): o tronco gira para a câmera e a arma sobe
         float reload = -1;      // progresso da recarga 0..1, -1 = nenhuma
+        const RA::Spec* rspec = nullptr;  // coreografia da arma (RA::SpecFor); sem ela não há animação de recarga
+        bool rEmpty = true;     // recarga com pente vazio (inclui armar a arma no fim)
+        int rShells = 1;        // cartuchos que vão entrar (escopeta/sniper)
         float swing = -1;       // golpe corpo a corpo 0..1, -1 = nenhum
         bool melee = false;
     };
     void ApplyHold(const HoldPose& h);
     float holdYaw() const { return holdYaw_; }      // direção em que a arma aponta (psi do JS)
     float holdPitch() const { return holdPitch_; }  // inclinação da arma (sem o "bump" da recarga)
-    // bump da arma durante a recarga (gira/abaixa o cano): somar a pitch e usar como roll
-    static void ReloadBump(float rl, float& pitchAdd, float& roll);
-    bool magVisible() const { return magVis_; }
-    V3 magWorld() const { return magPos_; }
+    // inclinação da arma durante a recarga (já aplicada à mão): somar à pitch e usar como roll ao montar a matriz da arma
+    void ReloadPose(float& pitchAdd, float& roll) const { pitchAdd = rlPitch_; roll = rlRoll_; }
+    bool magVisible() const { return rlProp_ != RA::kPropNone; }
+    int reloadProp() const { return rlProp_; }       // RA::Prop: o que a mão esquerda está segurando
+    bool gunMagHidden() const { return rlHide_; }    // o pente da arma está fora (não desenhar o pente do modelo)
+    V3 magWorld() const { return magPos_; }          // onde desenhar o prop
     float stamina() const { return sta_; }
     bool sprinting() const { return spr_; }
     bool crouched() const { return crouching; }
@@ -76,7 +82,9 @@ private:
     float tw_ = 0, aks_ = 0;              // torção do tronco e mira suavizada (st.tw / st.aks do JS)
     float holdYaw_ = 0, holdPitch_ = 0;
     bool back_ = false;                   // andando de costas (anima as pernas ao contrário)
-    bool magVis_ = false;
+    int rlProp_ = 0;
+    bool rlHide_ = false;
+    float rlPitch_ = 0, rlRoll_ = 0;
     V3 magPos_{};
     float sta_ = 100, sprLock_ = 0;
     bool spr_ = false;

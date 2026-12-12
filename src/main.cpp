@@ -275,6 +275,13 @@ int main(int argc, char** argv) {
     mp.onBile = [&](float t) { zombies.AddBile(t); };
     mp.onToast = [&](const std::string& s) { say(s, 3.0f); };
     shop.onBuy = [&](bool ok) { audio.Play(ok ? GameAudio::kPickup : GameAudio::kHit, 0.5f); };
+    weapons.onReloadEvent = [&](int ev) {  // sons da recarga (sintetizados: estalo, raspão, clack metálico)
+        if (ev == RA::kEvOut) audio.Play(GameAudio::kSwish, 0.35f, 1.3f);
+        else if (ev == RA::kEvIn) audio.Play(GameAudio::kHit, 0.45f, 0.55f);
+        else if (ev == RA::kEvRack) { audio.Play(GameAudio::kHit, 0.45f, 1.5f); audio.Play(GameAudio::kSwish, 0.25f, 1.6f); }
+        else if (ev == RA::kEvShell) audio.Play(GameAudio::kHit, 0.3f, 0.9f);
+        else if (ev == RA::kEvDump) audio.Play(GameAudio::kPickup, 0.25f, 0.6f);
+    };
     weapons.onMelee = [&](const V3&, const V3& fwd, float range, float dmg) {
         float yaw = std::atan2(-fwd.x, -fwd.z);
         zombies.MeleeHit(player.pos.x, player.pos.z, yaw, range, dmg);
@@ -609,13 +616,18 @@ int main(int argc, char** argv) {
                 // tronco + braços por IK segurando a arma (e a animação de recarregar, como no HTML)
                 Player::HoldPose hp2;
                 hp2.dt = dt; hp2.camYaw = camYaw; hp2.look = camPitch; hp2.aimOn = aimOn; hp2.melee = melee;
-                if (weapons.ReloadLeft() > 0 && weapons.Def().reloadTime > 0.01f)
-                    hp2.reload = std::fmax(0.f, std::fmin(1.f, 1.f - weapons.ReloadLeft() / weapons.Def().reloadTime));
+                if (weapons.ReloadLeft() > 0 && !melee) {  // coreografia da recarga (pente fora, cinto, encaixe, armar...)
+                    hp2.reload = weapons.ReloadProgress();
+                    hp2.rspec = &weapons.CurSpec();
+                    hp2.rEmpty = weapons.ReloadEmpty();
+                    hp2.rShells = weapons.ReloadShells();
+                }
                 if (melee && weapons.SinceShot() < 0.28f) hp2.swing = weapons.SinceShot() / 0.28f;  // swT do JS: 0,28 s
                 player.ApplyHold(hp2);
                 float bumpP = 0, bumpR = 0;
-                Player::ReloadBump(hp2.reload, bumpP, bumpR);
+                player.ReloadPose(bumpP, bumpR);
                 heldM = weapons.HeldMatrix(player.HandWorld(), player.holdYaw(), player.holdPitch() + bumpP, bumpR);
+                weapons.SetAnchors(heldM, player.LeftHandWorld());  // de onde saem o pente jogado fora e as cápsulas
                 haveHeld = !hideSelf;
                 // o tiro sai do cano e converge no ponto mirado; com o corpo escondido (câmera na parede / luneta) sai do olho
                 V3 muz = haveHeld ? weapons.MuzzleWorld(heldM) : tpc.eye();
@@ -678,10 +690,9 @@ int main(int argc, char** argv) {
         enemies.Draw((float)GetTime());
         mp.Draw();
         world.Draw((float)GetTime());
-        if (haveHeld) weapons.DrawHeld(heldM);
-        if (haveHeld && player.magVisible()) {  // carregador na mão esquerda durante a recarga
-            V3 mp = player.magWorld();
-            DrawCube(Vector3{mp.x, mp.y, mp.z}, 0.045f, 0.13f, 0.07f, Color{21, 23, 26, 255});
+        if (haveHeld) {
+            weapons.DrawHeld(heldM, player.gunMagHidden());  // sem o pente do modelo enquanto ele está fora
+            if (player.magVisible()) weapons.DrawReloadProp(player.reloadProp(), player.magWorld(), heldM);  // pente/cartucho na mão esquerda
         }
         if (showBoxes) {
             for (const auto& b : map.boxes)

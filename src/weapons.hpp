@@ -9,6 +9,7 @@
 #include "map_sf.hpp"
 #include "math3d.hpp"
 #include "raylib.h"
+#include "reload_anim.hpp"
 #include "vehicle.hpp"
 #include "weapon_data.inc"
 
@@ -29,6 +30,14 @@ struct Spark {
     int kind = 0;  // 0 poeira, 1 faísca, 2 sangue
 };
 
+// Objetos soltos no mundo: pente jogado fora, cápsulas, cartuchos. Caem, quicam uma ou duas vezes e somem.
+struct Debris {
+    V3 pos, vel, ang, angVel, size;
+    int kind = 0;  // 0 pente, 1 cápsula (latão), 2 cartucho de escopeta
+    float life = 0, maxLife = 0;
+    bool rest = false;
+};
+
 enum HitKind { kHitNone = 0, kHitBox = 1, kHitGround = 2, kHitEnemy = 3, kHitCar = 4 };
 
 // Chamada pelas balas a cada passo: true se acertou um inimigo (marco 5 liga isto aos zumbis/policiais).
@@ -45,7 +54,7 @@ struct FireResult {
 class WeaponSystem {
 public:
     static constexpr float kBulletSpeed = 110.0f;
-    static constexpr float kHeldScale = 2.1f * (1.8f / 3.29f);  // wpModel(): escala 2,1 no espaço do esqueleto x escala do CJ
+    static constexpr float kHeldScale = RA::kHeldScale;  // wpModel(): escala 2,1 no espaço do esqueleto x escala do CJ
 
     bool Init();  // cria as malhas (depois de InitWindow)
     void Unload();
@@ -74,6 +83,17 @@ public:
     void StartReload();
     void AddKillAmmo();  // matar um zumbi devolve munição à arma atual (applyKill do JS)
     float ReloadLeft() const { return rl_; }
+    // progresso da recarga 0..1 (-1 = não está recarregando). A duração muda: recarga tática é mais curta que com
+    // pente vazio, e escopeta/sniper dependem de quantos cartuchos faltam.
+    float ReloadProgress() const { return rl_ > 0 && rlTotal_ > 0 ? std::fmax(0.f, std::fmin(1.f, 1.f - rl_ / rlTotal_)) : -1.f; }
+    bool ReloadEmpty() const { return rlEmpty_; }   // a recarga começou com o pente vazio (arma precisa ser armada)
+    int ReloadShells() const { return rlShells_; }  // cartuchos que vão entrar nesta recarga
+    const RA::Spec& CurSpec() const { return RA::SpecFor(Def().key); }
+    // Posições vivas usadas pelos eventos (pente solto, cápsula): chame todo quadro antes de Fire/Update.
+    void SetAnchors(const M4& held, const V3& leftHand) { held_ = held; leftHand_ = leftHand; anchors_ = true; }
+    std::function<void(int evt)> onReloadEvent;  // RA::kEv*: para tocar sons
+    int debrisCount() const { return (int)debris_.size(); }
+    const std::vector<Debris>& debris() const { return debris_; }
     float SinceShot() const { return sinceShot_; }
 
     // Atira (ou golpeia). muzzle = ponta do cano no mundo; aim = ponto que a mira cobre; ads 0..1; crouch.
@@ -84,7 +104,8 @@ public:
 
     // Desenho dentro do BeginMode3D
     void DrawWorld() const;                                              // balas, partículas, clarão
-    void DrawHeld(const M4& model) const;                                // arma atual na mão (já com escala)
+    void DrawHeld(const M4& model, bool hideMag = false) const;          // arma atual na mão (já com escala); hideMag = pente fora
+    void DrawReloadProp(int prop, const V3& pos, const M4& held) const;  // pente/cartucho na mão esquerda durante a recarga
     M4 HeldMatrix(const V3& handPos, float yaw, float pitch, float roll = 0.0f) const;      // matriz da arma na mão
     V3 MuzzleWorld(const M4& heldModel) const;                           // ponta do cano
 
@@ -106,6 +127,9 @@ private:
     }
     void Burst(const V3& p, int kind);
     void BuildMeshes();
+    void SpawnDebris(int kind, const V3& p, const V3& v, const V3& size, float life);
+    void OnReloadEvents(int ev, int nShells);
+    void EjectCasing();
 
     std::vector<WeaponState> slots_;
     int cur_ = 0;
@@ -114,6 +138,15 @@ private:
     std::vector<Bullet> bullets_;
     std::vector<Spark> sparks_;
     Mesh meshes_[16]{};
+    Mesh meshesNoMag_[16]{};         // mesmo modelo sem o pente (enquanto o pente está fora)
+    Mesh unit_[3]{};                 // cubo unitário: pente (preto), latão, cartucho vermelho
+    float rlTotal_ = 0;
+    bool rlEmpty_ = false;
+    int rlShells_ = 1;
+    M4 held_ = M4Identity();
+    V3 leftHand_{};
+    bool anchors_ = false;
+    std::vector<Debris> debris_;
     Material mat_{};
     V3 lastMuzzle_{};
     V3 lastDir_{0, 0, -1};

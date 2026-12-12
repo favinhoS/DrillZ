@@ -11,7 +11,8 @@
 namespace {
 
 // Cores dos materiais do JS: mM 0x33373d, mM2 0x4a4f57, mW 0xa0622d, mW2 0x7a4a22
-const Color kMatColor[4] = {{0x33, 0x37, 0x3d, 255}, {0x4a, 0x4f, 0x57, 255}, {0xa0, 0x62, 0x2d, 255}, {0x7a, 0x4a, 0x22, 255}};
+const Color kMatColor[7] = {{0x33, 0x37, 0x3d, 255}, {0x4a, 0x4f, 0x57, 255}, {0xa0, 0x62, 0x2d, 255}, {0x7a, 0x4a, 0x22, 255},
+                            {0x2a, 0x2d, 0x33, 255}, {0xd6, 0xa2, 0x3c, 255}, {0xb3, 0x24, 0x1e, 255}};  // 4 pente, 5 latão, 6 cartucho
 
 struct Vtx {
     float p[3], n[3];
@@ -102,40 +103,60 @@ bool WeaponSystem::Init() {
     return true;
 }
 
+namespace {
+Mesh UploadVerts(const std::vector<Vtx>& v) {
+    Mesh m{};
+    m.vertexCount = (int)v.size();
+    m.triangleCount = m.vertexCount / 3;
+    m.vertices = (float*)MemAlloc(m.vertexCount * 3 * sizeof(float));
+    m.normals = (float*)MemAlloc(m.vertexCount * 3 * sizeof(float));
+    m.texcoords = (float*)MemAlloc(m.vertexCount * 2 * sizeof(float));
+    m.colors = (unsigned char*)MemAlloc(m.vertexCount * 4);
+    for (int i = 0; i < m.vertexCount; i++) {
+        std::memcpy(&m.vertices[i * 3], v[i].p, 12);
+        std::memcpy(&m.normals[i * 3], v[i].n, 12);
+        std::memcpy(&m.colors[i * 4], v[i].c, 4);
+    }
+    UploadMesh(&m, false);
+    return m;
+}
+}  // namespace
+
 void WeaponSystem::BuildMeshes() {
     for (int w = 0; w < kNumWeapons && w < 16; w++) {
-        std::vector<Vtx> v;
         const WeaponDef& d = kWeapons[w];
-        for (int i = 0; i < d.nprims; i++) {
-            const WPrim& p = d.prims[i];
-            if (p.cyl) AddCyl(v, p.a, p.b, p.mat, p.x, p.y, p.z);
-            else AddBox(v, p.a, p.b, p.c, p.mat, p.x, p.y, p.z, p.rx);
+        const RA::Spec& sp = RA::SpecFor(d.key);
+        for (int pass = 0; pass < 2; pass++) {  // 0 = completo, 1 = sem o pente
+            std::vector<Vtx> v;
+            for (int i = 0; i < d.nprims; i++) {
+                if (pass == 1 && sp.hideA >= 0 && i >= sp.hideA && i <= sp.hideB) continue;
+                const WPrim& p = d.prims[i];
+                if (p.cyl) AddCyl(v, p.a, p.b, p.mat, p.x, p.y, p.z);
+                else AddBox(v, p.a, p.b, p.c, p.mat, p.x, p.y, p.z, p.rx);
+            }
+            if (pass == 0 && sp.addMag)  // armas cujo modelo não trazia pente (DMR)
+                AddBox(v, sp.propSize.x, sp.propSize.y, sp.propSize.z, 4, sp.well.x, sp.well.y + 0.005f, sp.well.z, sp.magTilt);
+            (pass == 0 ? meshes_[w] : meshesNoMag_[w]) = UploadVerts(v);
         }
-        Mesh m{};
-        m.vertexCount = (int)v.size();
-        m.triangleCount = m.vertexCount / 3;
-        m.vertices = (float*)MemAlloc(m.vertexCount * 3 * sizeof(float));
-        m.normals = (float*)MemAlloc(m.vertexCount * 3 * sizeof(float));
-        m.texcoords = (float*)MemAlloc(m.vertexCount * 2 * sizeof(float));
-        m.colors = (unsigned char*)MemAlloc(m.vertexCount * 4);
-        for (int i = 0; i < m.vertexCount; i++) {
-            std::memcpy(&m.vertices[i * 3], v[i].p, 12);
-            std::memcpy(&m.normals[i * 3], v[i].n, 12);
-            std::memcpy(&m.colors[i * 4], v[i].c, 4);
-        }
-        UploadMesh(&m, false);
-        meshes_[w] = m;
+    }
+    const int mats[3] = {4, 5, 6};
+    for (int i = 0; i < 3; i++) {
+        std::vector<Vtx> v;
+        AddBox(v, 1, 1, 1, mats[i], 0, 0, 0, 0);
+        unit_[i] = UploadVerts(v);
     }
 }
 
 void WeaponSystem::Unload() {
     if (loaded_) {
-        for (int w = 0; w < kNumWeapons && w < 16; w++) UnloadMesh(meshes_[w]);
+        for (int w = 0; w < kNumWeapons && w < 16; w++) { UnloadMesh(meshes_[w]); UnloadMesh(meshesNoMag_[w]); }
+        for (auto& m : unit_) UnloadMesh(m);
         UnloadMaterial(mat_);
     }
     slots_.clear();
     bullets_.clear();
     sparks_.clear();
+    debris_.clear();
     loaded_ = false;
 }
 
@@ -147,6 +168,8 @@ void WeaponSystem::Reset() {
     flashT_ = 0;
     bullets_.clear();
     sparks_.clear();
+    debris_.clear();
+    rlTotal_ = 0;
     Give("ak");
 }
 
@@ -220,7 +243,10 @@ void WeaponSystem::StartReload() {
         messageT = 1.5f;
         return;
     }
-    rl_ = d.reloadTime;
+    rlEmpty_ = s.cur <= 0;
+    rlShells_ = std::max(1, std::min(d.mag - s.cur, s.res));
+    rlTotal_ = d.reloadTime * RA::TimeFactor(RA::SpecFor(d.key), rlEmpty_, rlShells_, d.mag);
+    rl_ = rlTotal_;
 }
 
 // ================================ tiro ================================
@@ -281,6 +307,7 @@ FireResult WeaponSystem::Fire(const V3& muzzle, const V3& aim, float ads, bool c
         bullets_.push_back(b);
         lastDir_ = fw;
     }
+    EjectCasing();
     r.fired = true;
     return r;
 }
@@ -311,7 +338,12 @@ void WeaponSystem::Update(float dt, const MapSF& map, const CarSystem* cars, con
         if (autoReloadT_ <= 0) StartReload();
     }
     if (rl_ > 0 && Count() > 0) {
+        const float p0 = ReloadProgress();
         rl_ -= dt;
+        const float p1 = rl_ <= 0 ? 1.f : ReloadProgress();
+        int nSh = 0;
+        const int ev = RA::Events(CurSpec(), p0, p1, rlEmpty_, rlShells_, &nSh);
+        if (ev) OnReloadEvents(ev, nSh);
         if (rl_ <= 0) {
             rl_ = 0;
             WeaponState& s = slots_[cur_];
@@ -320,6 +352,36 @@ void WeaponSystem::Update(float dt, const MapSF& map, const CarSystem* cars, con
             s.res -= n;
         }
     }
+
+    // objetos soltos: gravidade, quique no chão, somem com o tempo
+    for (int i = (int)debris_.size() - 1; i >= 0; i--) {
+        Debris& q = debris_[i];
+        q.life -= dt;
+        if (q.life <= 0) { debris_.erase(debris_.begin() + i); continue; }
+        if (q.rest) continue;
+        q.vel.y -= 14.f * dt;
+        q.pos.x += q.vel.x * dt;
+        q.pos.y += q.vel.y * dt;
+        q.pos.z += q.vel.z * dt;
+        q.ang.x += q.angVel.x * dt;
+        q.ang.y += q.angVel.y * dt;
+        q.ang.z += q.angVel.z * dt;
+        const float gy = map.HeightAt(q.pos.x, q.pos.z) + q.size.y * 0.5f;
+        if (q.pos.y < gy) {
+            q.pos.y = gy;
+            if (q.vel.y < -0.7f) {  // quica, perdendo energia e giro
+                q.vel.y = -q.vel.y * 0.32f;
+                q.vel.x *= 0.55f;
+                q.vel.z *= 0.55f;
+                q.angVel.x *= 0.5f; q.angVel.y *= 0.5f; q.angVel.z *= 0.5f;
+            } else {  // parou: deita no chão
+                q.rest = true;
+                q.vel = {0, 0, 0};
+                q.ang.x = 0; q.ang.z = 0;
+            }
+        }
+    }
+    anchors_ = false;  // as posições valem só para este quadro
 
     // stepFx: balas em passos de ~0,3 m
     for (int i = (int)bullets_.size() - 1; i >= 0; i--) {
@@ -356,9 +418,80 @@ void WeaponSystem::Update(float dt, const MapSF& map, const CarSystem* cars, con
     }
 }
 
+// ================================ recarga: objetos soltos e eventos ================================
+
+void WeaponSystem::SpawnDebris(int kind, const V3& p, const V3& v, const V3& size, float life) {
+    if (debris_.size() >= 48) debris_.erase(debris_.begin());
+    Debris d;
+    d.kind = kind;
+    d.pos = p;
+    d.vel = v;
+    d.size = size;
+    d.ang = {Rand01() * 6.28f, Rand01() * 6.28f, Rand01() * 6.28f};
+    d.angVel = {(Rand01() - 0.5f) * 14.f, (Rand01() - 0.5f) * 8.f, (Rand01() - 0.5f) * 14.f};
+    d.life = d.maxLife = life;
+    debris_.push_back(d);
+}
+
+void WeaponSystem::OnReloadEvents(int ev, int nShells) {
+    (void)nShells;
+    const RA::Spec& sp = CurSpec();
+    const float S = kHeldScale;
+    // eixos da arma no mundo
+    V3 left = M4Dir(held_, V3{-1, 0, 0});
+    auto nz = [](V3 v) { float l = std::sqrt(Dot(v, v)); return l > 1e-6f ? V3{v.x / l, v.y / l, v.z / l} : V3{0, 1, 0}; };
+    left = nz(left);
+    if (ev & RA::kEvOut && anchors_) {
+        const V3 sz{sp.propSize.x * S, sp.propSize.y * S, sp.propSize.z * S};
+        if (sp.kind == RA::kPistol) {  // a trava solta e o pente cai reto pelo cabo
+            V3 p = M4Point(held_, V3{sp.well.x, sp.well.y - 0.03f, sp.well.z});
+            SpawnDebris(0, p, V3{(Rand01() - 0.5f) * 0.4f, -0.8f, (Rand01() - 0.5f) * 0.4f}, sz, 7.f);
+        } else {  // a mão joga o pente para o lado
+            const float k = 2.0f + Rand01() * 1.2f;
+            V3 v{left.x * k, left.y * k + 1.4f, left.z * k};
+            SpawnDebris(0, leftHand_, v, sz, 7.f);
+        }
+    }
+    if (ev & RA::kEvDump && anchors_) {  // revólver: as 6 cápsulas saem do tambor
+        const V3 c = M4Point(held_, sp.well);
+        for (int i = 0; i < kWeapons[slots_[cur_].def].mag; i++)
+            SpawnDebris(1, c, V3{left.x * (0.6f + Rand01()) + (Rand01() - 0.5f) * 0.8f, -0.3f - Rand01(), left.z * (0.6f + Rand01()) + (Rand01() - 0.5f) * 0.8f},
+                        V3{0.012f, 0.012f, 0.04f}, 4.f);
+    }
+    if (ev && onReloadEvent) {
+        for (int bit : {RA::kEvOut, RA::kEvIn, RA::kEvRack, RA::kEvShell, RA::kEvDump})
+            if (ev & bit) onReloadEvent(bit);
+    }
+}
+
+void WeaponSystem::EjectCasing() {
+    if (!anchors_ || Count() == 0) return;
+    const RA::Spec& sp = CurSpec();
+    if (!sp.casings) return;
+    V3 right = M4Dir(held_, V3{1, 0, 0}), up = M4Dir(held_, V3{0, 1, 0}), back = M4Dir(held_, V3{0, 0, 1});
+    auto nz = [](V3 v) { float l = std::sqrt(Dot(v, v)); return l > 1e-6f ? V3{v.x / l, v.y / l, v.z / l} : V3{0, 1, 0}; };
+    right = nz(right); up = nz(up); back = nz(back);
+    const V3 p = M4Point(held_, V3{sp.bolt.x + 0.02f, sp.bolt.y, sp.bolt.z});
+    const float a = 1.8f + Rand01() * 1.2f, b = 1.0f + Rand01() * 1.0f, c = 0.2f + Rand01() * 0.6f;
+    SpawnDebris(1, p, V3{right.x * a + up.x * b + back.x * c, right.y * a + up.y * b + back.y * c, right.z * a + up.z * b + back.z * c},
+                V3{0.012f, 0.012f, 0.04f}, 3.f);
+}
+
 // ================================ desenho ================================
 
 void WeaponSystem::DrawWorld() const {
+    if (loaded_ && !debris_.empty()) {
+        rlDisableBackfaceCulling();
+        for (const auto& q : debris_) {
+            const float fade = std::min(1.f, q.life / 1.0f);  // encolhe no último segundo
+            const V3 sz{q.size.x * fade, q.size.y * fade, q.size.z * fade};
+            M4 S = M4Identity();
+            S.m[0] = sz.x; S.m[5] = sz.y; S.m[10] = sz.z;
+            M4 R = M4Mul(M4RotY(q.ang.y), M4Mul(M4RotX(q.ang.x), M4RotZ(q.ang.z)));
+            DrawMesh(unit_[q.kind == 0 ? 0 : (q.kind == 1 ? 1 : 2)], mat_, ToRayMatrix(M4Mul(M4Translate(q.pos), M4Mul(R, S))));
+        }
+        rlEnableBackfaceCulling();
+    }
     for (const auto& q : sparks_) {
         float sc = std::max(0.01f, q.life / 0.4f) * 0.06f;
         DrawCube(Vector3{q.pos.x, q.pos.y, q.pos.z}, sc, sc, sc, SparkColor(q.kind));
@@ -389,10 +522,34 @@ V3 WeaponSystem::MuzzleWorld(const M4& held) const {
     return M4Point(held, V3{0.f, 0.012f, Def().muzzleZ});
 }
 
-void WeaponSystem::DrawHeld(const M4& model) const {
+void WeaponSystem::DrawHeld(const M4& model, bool hideMag) const {
     if (!loaded_ || Count() == 0) return;
     rlDisableBackfaceCulling();
-    DrawMesh(meshes_[slots_[cur_].def], mat_, ToRayMatrix(model));
+    const int d = slots_[cur_].def;
+    DrawMesh(hideMag ? meshesNoMag_[d] : meshes_[d], mat_, ToRayMatrix(model));
+    rlEnableBackfaceCulling();
+}
+
+// pente / cartucho / carregador rápido na mão esquerda: mesma orientação da arma, no tamanho do modelo
+void WeaponSystem::DrawReloadProp(int prop, const V3& pos, const M4& held) const {
+    if (!loaded_ || Count() == 0 || prop == RA::kPropNone) return;
+    const RA::Spec& sp = CurSpec();
+    const float S = kHeldScale;
+    M4 m = held;  // tira escala e posição: fica só a rotação
+    for (int c = 0; c < 3; c++) {
+        float l = std::sqrt(m.m[c * 4] * m.m[c * 4] + m.m[c * 4 + 1] * m.m[c * 4 + 1] + m.m[c * 4 + 2] * m.m[c * 4 + 2]);
+        if (l > 1e-6f) for (int r = 0; r < 3; r++) m.m[c * 4 + r] /= l;
+    }
+    m.m[12] = pos.x; m.m[13] = pos.y; m.m[14] = pos.z;
+    V3 sz{sp.propSize.x * S, sp.propSize.y * S, sp.propSize.z * S};
+    int mesh = 0;
+    if (prop == RA::kPropShell) { mesh = (sp.kind == RA::kBolt) ? 1 : 2; }
+    else if (prop == RA::kPropLoader) { mesh = 1; sz = {sz.x * 1.8f, sz.y * 1.8f, sz.z}; }
+    M4 sc = M4Identity();
+    sc.m[0] = sz.x; sc.m[5] = sz.y; sc.m[10] = sz.z;
+    M4 tilt = (prop == RA::kPropOldMag || prop == RA::kPropNewMag) ? M4RotX(sp.magTilt) : M4Identity();
+    rlDisableBackfaceCulling();
+    DrawMesh(unit_[mesh], mat_, ToRayMatrix(M4Mul(m, M4Mul(tilt, sc))));
     rlEnableBackfaceCulling();
 }
 

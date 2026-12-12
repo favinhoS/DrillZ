@@ -205,14 +205,6 @@ void Player::Update(float dt, const InputState& in, float camYaw, const MapSF& m
 
 V3 Player::LeftHandWorld() const { return ch_.NodeWorldPos(leftHand_, pos, yaw, seated_ ? 0.88f : 1.0f); }
 
-void Player::ReloadBump(float rl, float& pitchAdd, float& roll) {
-    pitchAdd = roll = 0;
-    if (rl < 0) return;
-    float bump = SmoothStep(0, 0.14f, rl) * (1 - SmoothStep(0.88f, 1, rl));
-    roll = -0.45f * bump;
-    pitchAdd = -0.28f * bump;
-}
-
 static V3 RotY3(const V3& v, float a) {  // rotação em Y (mesma convenção do JS: -Z é a frente em a = 0)
     float c = std::cos(a), s = std::sin(a);
     return {v.x * c + v.z * s, v.y, -v.x * s + v.z * c};
@@ -222,7 +214,9 @@ static V3 Lerp3(const V3& a, const V3& b, float t) { return {a.x + (b.x - a.x) *
 static float Lerp1(float a, float b, float t) { return a + (b - a) * t; }
 
 void Player::ApplyHold(const HoldPose& h) {
-    magVis_ = false;
+    rlProp_ = RA::kPropNone;
+    rlHide_ = false;
+    rlPitch_ = rlRoll_ = 0;
     if (seated_ || dead || spine2_ < 0 || rArm_ < 0 || rFore_ < 0 || rightHand_ < 0) return;
     const float dt = std::min(0.1f, std::max(0.0001f, h.dt));
     const float sc = 1.0f;
@@ -240,8 +234,13 @@ void Player::ApplyHold(const HoldPose& h) {
     // inclinação da arma: sobe com a mira da câmera; abaixada (-0,55 rad) quando não está mirando; corpo a corpo -0,3 + golpe
     float gpBase = h.look * ak - 0.55f * (1 - ak);
     if (h.melee) gpBase = -0.3f - (h.swing >= 0 ? std::sin(h.swing * kPi) * 1.3f : 0.f);
-    float gpx = 0, roll = 0;
-    ReloadBump(h.reload, gpx, roll);
+    // coreografia da recarga (mão esquerda, balanço da arma, props); sem recarga o quadro padrão = apoio no guarda-mão
+    RA::Frame rf;
+    const bool reloading = h.reload >= 0 && h.rspec && !h.melee;
+    if (reloading) rf = RA::Eval(*h.rspec, h.reload, h.rEmpty, h.rShells);
+    const float gpx = rf.pitch, roll = rf.roll;
+    rlPitch_ = gpx;
+    rlRoll_ = roll;
     const float gp = gpBase + gpx;
     holdYaw_ = psi;
     holdPitch_ = gpBase;
@@ -265,6 +264,7 @@ void Player::ApplyHold(const HoldPose& h) {
         }
     }
     V3 Rw = Add3(Sp, RotY3({rx, ry, rz}, psi));
+    if (reloading) Rw = Add3(Rw, G(rf.kick));  // a arma (e a mão direita) dá o solavanco do encaixe / do ferrolho
     V3 Gp = h.melee ? Rw : Add3(Rw, G({0, 0.08f, -0.06f}));
     V3 poleR = RotY3({0.5f, -1, 0.35f}, psi), poleL = RotY3({-0.5f, -1, 0.35f}, psi);
     ch_.ReachWorld(rArm_, rFore_, rightHand_, Rw, poleR, pos, yaw, sc);
@@ -273,22 +273,16 @@ void Player::ApplyHold(const HoldPose& h) {
         const float zf = -0.221f;  // clamp(mz * .34, -.26, -.1) com mz = -.65
         auto lg = [&](float x, float y, float z) { return Add3(Gp, G({x, y, z})); };
         V3 Lw = lg(0, -0.045f, zf);
-        const float rl = h.reload;
-        if (rl >= 0) {
-            V3 Fg = lg(0, -0.045f, zf), Mw = lg(0, -0.14f, 0.0f);
-            V3 Bu = Add3(Sp, RotY3({-0.2f, -0.34f, -0.08f}, psi));
-            V3 Ch = lg(0, 0.03f, 0.04f), Ch2 = lg(0, 0.03f, 0.14f);
-            auto e = [](float x) { return SmoothStep(0, 1, x); };
-            if (rl < 0.15f) Lw = Lerp3(Fg, Mw, e(rl / 0.15f));
-            else if (rl < 0.35f) Lw = Lerp3(Mw, Bu, e((rl - 0.15f) / 0.2f));
-            else if (rl < 0.5f) { Lw = Bu; Lw.y += std::sin((rl - 0.35f) * 40) * 0.008f; }
-            else if (rl < 0.68f) Lw = Lerp3(Bu, Mw, e((rl - 0.5f) / 0.18f));
-            else if (rl < 0.76f) { Lw = Mw; Lw.y += std::sin((rl - 0.68f) / 0.08f * kPi) * 0.025f; }
-            else if (rl < 0.86f) Lw = Lerp3(Mw, Ch, e((rl - 0.76f) / 0.1f));
-            else if (rl < 0.92f) Lw = Lerp3(Ch, Ch2, e((rl - 0.86f) / 0.06f));
-            else if (rl < 0.96f) Lw = Lerp3(Ch2, Ch, e((rl - 0.92f) / 0.04f));
-            else Lw = Lerp3(Ch, Fg, e((rl - 0.96f) / 0.04f));
-            if ((rl > 0.12f && rl < 0.35f) || (rl > 0.4f && rl < 0.7f)) { magVis_ = true; magPos_ = {Lw.x, Lw.y - 0.04f, Lw.z}; }
+        if (reloading) {
+            const V3 Bu = Add3(Sp, RotY3({-0.2f, -0.34f, -0.08f}, psi));  // cinto / colete (espaço do corpo)
+            V3 gp3 = lg(rf.g.x, rf.g.y, rf.g.z);
+            Lw = Lerp3(gp3, Bu, rf.belt);
+            if (rf.prop != RA::kPropNone) {
+                rlProp_ = rf.prop;
+                const V3 d = G({0, -0.03f, 0});  // o pente fica na palma, um pouco abaixo do pulso
+                magPos_ = Add3(Lw, d);
+            }
+            rlHide_ = rf.hideMag;
         }
         ch_.ReachWorld(lArm_, lFore_, leftHand_, Lw, poleL, pos, yaw, sc);
     }
