@@ -516,6 +516,28 @@ void Character::ReachWorld(int up, int fo, int ha, const V3& targetW, const V3& 
     AimBone(fo, ha, tg, 1.0f);
 }
 
+void Character::AimSegment(int bone, int child, const V3& d, float frac, float yaw) {
+    if (!loaded_ || bone < 0 || child < 0 || frac <= 1e-4f) return;
+    const float th = yaw + kPi, cs = std::cos(th), sn = std::sin(th);
+    V3 dm{d.x * cs - d.z * sn, d.y, d.x * sn + d.z * cs};
+    V3 p0 = NodeModelPos(bone);
+    AimBone(bone, child, V3{p0.x + dm.x, p0.y + dm.y, p0.z + dm.z}, std::min(1.f, frac));
+}
+
+void Character::SetHipsWorld(const V3& tw, const V3& pos, float yaw, float frac) {
+    if (!loaded_ || hips_ < 0 || frac <= 1e-4f) return;
+    const float sc = kScale, th = yaw + kPi, cs = std::cos(th), sn = std::sin(th);
+    V3 d{tw.x - pos.x, tw.y - pos.y, tw.z - pos.z};
+    V3 T{(d.x * cs - d.z * sn) / sc, d.y / sc, (d.x * sn + d.z * cs) / sc};
+    V3 cur = NodeModelPos(hips_);
+    float f = std::min(1.f, frac);
+    V3 n{cur.x + (T.x - cur.x) * f, cur.y + (T.y - cur.y) * f, cur.z + (T.z - cur.z) * f};
+    int p = nodes_[hips_].parent;
+    if (p < 0) return;
+    localT_[hips_] = M4Point(M4AffineInverse(world_[p]), n);
+    ComputeWorld();
+}
+
 void Character::RefreshSkin() {
     for (size_t j = 0; j < joints_.size(); j++) jointM_[j] = M4Mul(world_[joints_[j]], ibm_[j]);
 }

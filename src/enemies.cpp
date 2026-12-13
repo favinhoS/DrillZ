@@ -39,6 +39,24 @@ bool EnemySystem::Load(const std::string& playerDir, const MapSF& map, PeopleNav
     if (cIdle_ < 0 || cWalk_ < 0 || cRun_ < 0 || cCrI_ < 0 || cCrW_ < 0 || cDie_ < 0) return false;
     weights_.assign(ch_.ClipCount(), 0.f);
     times_.assign(ch_.ClipCount(), 0.f);
+    {   // Euphoria: mede a pose parada do esqueleto (comprimentos reais dos ossos) para calibrar o ragdoll
+        bUpLegL_ = ch_.NodeByName("LeftUpLeg"); bLegL_ = ch_.NodeByName("LeftLeg"); bFootL_ = ch_.NodeByName("LeftFoot"); bToeL_ = ch_.NodeByName("LeftToeBase");
+        bUpLegR_ = ch_.NodeByName("RightUpLeg"); bLegR_ = ch_.NodeByName("RightLeg"); bFootR_ = ch_.NodeByName("RightFoot"); bToeR_ = ch_.NodeByName("RightToeBase");
+        bHeadTop_ = ch_.NodeByName("HeadTop_End");
+        std::vector<float> w(ch_.ClipCount(), 0.f), t(ch_.ClipCount(), 0.f);
+        w[cIdle_] = 1.f;
+        ch_.SetPose(w, t, 0.f, 0.f);
+        const char* names[euph::NP] = {"Hips", "Spine1", "Spine2", "Head", "LeftArm", "RightArm", "LeftForeArm", "RightForeArm", "LeftHand", "RightHand",
+                                       "LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg", "LeftFoot", "RightFoot"};
+        V3 W[euph::NP]; bool ok = true;
+        for (int i = 0; i < euph::NP; i++) {
+            int n = ch_.NodeByName(names[i]);
+            if (n < 0) { ok = false; break; }
+            W[i] = ch_.NodeWorldPos(n, V3{0, 0, 0}, 0.f, 1.f);
+        }
+        if (ok) euph::Calibrate(W, W[euph::L_FOOT].y);
+        else TraceLog(LOG_WARNING, "Euphoria: esqueleto sem algum osso necessario, ragdoll desligado");
+    }
     gunPist_ = weapons->IndexOf("pist"); gunSmg_ = weapons->IndexOf("smg"); gunAk_ = weapons->IndexOf("ak"); gunLmg_ = weapons->IndexOf("lmg");
     loaded_ = true;
     return true;
@@ -280,7 +298,15 @@ void EnemySystem::UpdEnemy(Enemy& e, float dt) {
     if (e.flash > 0) e.flash -= dt;
     if (e.fireT > 0) e.fireT -= dt;
     e.kick = std::max(0.f, e.kick - dt * 7.f);
+    if (e.carCd > 0) e.carCd -= dt;
+    if (e.rag.on) {  // Euphoria: o ragdoll assume o corpo (cambaleia, cai, levanta); a IA fica parada enquanto isso
+        UpdRag(e, dt);
+        if (e.dead) e.t += dt;
+        if (e.dead || e.rag.on) { e.sm = 0; return; }
+    }
     if (e.dead) { e.t += dt; return; }
+    if (cars_) CheckCars(e);
+    if (e.rag.on) { e.sm = 0; return; }
     const WT& W = kWT[e.type];
     e.cool -= dt * e.cdm;
     const float ox0 = e.x, oz0 = e.z;
@@ -461,9 +487,26 @@ void EnemySystem::UpdEnemy(Enemy& e, float dt) {
     map_->ClampToBounds(e.x, e.z);
     float spd = std::hypot(e.x - ox0, e.z - oz0) / std::max(dt, .001f);
     e.sm += (spd - e.sm) * std::min(1.f, dt * 8);
+    {   // queda: o terreno some debaixo dos pés (degrau alto / barranco) -> cai de verdade, tentando se segurar
+        float gyNow = map_->HeightAt(e.x, e.z);
+        if (e.gyPrev > -1e8f && euph::Calibrated()) {
+            float drop = e.gyPrev - gyNow;
+            if (drop > .35f && drop / std::max(dt, .001f) > 7.f) {
+                float fall = drop / std::max(dt, .001f);
+                e.rag.on = false;
+                e.rag.Start(V3{e.x, e.gyPrev, e.z}, e.yaw, V3{-std::sin(e.yaw) * e.sm, -fall * .5f, -std::cos(e.yaw) * e.sm}, e.crw > .5f, *map_);
+                ReactEuph(e, 0.f, nullptr, nullptr, euph::Cause::Fall, fall, false);
+            }
+        }
+        e.gyPrev = gyNow;
+    }
 }
 
-void EnemySystem::HitEnemy(Enemy& e, float dmg) {
+void EnemySystem::HitEnemy(Enemy& e, float dmg, const V3* hitPos, const V3* hitDir, euph::Cause cause, float speed) {
+    if (e.dead) {  // corpo já caído: só empurra o ragdoll
+        if (e.rag.on) ReactEuph(e, 0.f, hitPos, hitDir, cause, speed, false);
+        return;
+    }
     e.hp -= dmg; e.flash = .12f;
     if (e.hp > 0) {
         e.stg = .22f + R01() * .14f; e.cool = std::max(e.cool, .35f); e.aim = std::max(0.f, e.aim - .9f);
@@ -472,22 +515,155 @@ void EnemySystem::HitEnemy(Enemy& e, float dmg) {
     }
     if (!e.chase) e.mode = kNone;
     e.chase = true; e.lost = 0; e.lx = pv_.x; e.lz = pv_.z; e.reCover = true;
+    bool died = false;
     if (e.hp <= 0 && !e.dead) {
-        e.dead = true; e.t = 0;
+        e.dead = true; e.t = 0; died = true;
         kills++; cash += 60;
         if (onKill) onKill();
         spawnQ_.push_back(2);
     }
+    ReactEuph(e, dmg, hitPos, hitDir, cause, speed, died);
 }
 
-bool EnemySystem::BulletHit(const V3& p, const V3&, float dmg) {
+// ---------------------------------------------------------------- Euphoria (só policiais) ----------------------------------------------------------------
+void EnemySystem::StartRag(Enemy& e) {
+    float gy = map_->HeightAt(e.x, e.z);
+    V3 vel{-std::sin(e.yaw) * e.sm, 0, -std::cos(e.yaw) * e.sm};
+    e.rag.Start(V3{e.x, gy, e.z}, e.yaw, vel, e.crw > .5f, *map_);
+    e.rag.gunHeld = true;
+}
+
+void EnemySystem::ReactEuph(Enemy& e, float dmg, const V3* hitPos, const V3* hitDir, euph::Cause cause, float speed, bool lethal) {
+    if (!euph::Calibrated()) return;
+    using namespace euph;
+    const float gy = map_->HeightAt(e.x, e.z);
+    Hit h;
+    h.cause = cause; h.lethal = lethal; h.speed = speed; h.armed = true;
+    h.severity = std::max(0.f, std::min(1.f, dmg / std::max(.5f, e.hp0)));
+    h.pos = hitPos ? *hitPos : V3{e.x, gy + (e.crw > .5f ? .8f : 1.25f), e.z};
+    V3 d{0, 0, -1};
+    if (hitDir) d = *hitDir; else { d = V3{e.x - pv_.x, 0, e.z - pv_.z}; }
+    float dl = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+    h.dir = dl > 1e-4f ? V3{d.x / dl, d.y / dl, d.z / dl} : V3{0, 0, -1};
+    // região do corpo pela altura (e pelo lado, para braços/pernas)
+    h.region = Region::Chest;
+    if (hitPos) {
+        const float k = e.crw > .5f ? .62f : 1.f;
+        float hh = (hitPos->y - gy) / k;
+        float lat = (hitPos->x - e.x) * std::cos(e.yaw) - (hitPos->z - e.z) * std::sin(e.yaw);  // + = lado direito do policial
+        if (hh > 1.55f) h.region = Region::Head;
+        else if (hh < .85f) h.region = lat > 0 ? Region::LegR : Region::LegL;
+        else if (std::fabs(lat) > .27f && hh > .8f && hh < 1.5f) h.region = lat > 0 ? Region::ArmR : Region::ArmL;
+        else if (hh < 1.15f) h.region = Region::Gut;
+        else h.region = Region::Chest;
+    }
+    if (!e.rag.on) {
+        if (!lethal && cause != Cause::Car && cause != Cause::Fall && cause != Cause::Blast) {
+            // nem todo tiro derruba o raciocínio do policial: quanto mais forte o tiro, mais chance de cambalear
+            float ch = h.region == Region::LegL || h.region == Region::LegR ? .85f : .5f + .4f * h.severity;
+            if (R01() > ch) return;
+        }
+        if (cause != Cause::Fall) StartRag(e);
+        if (!e.rag.on) return;
+    }
+    if (!pv_.dead) {
+        V3 ch = e.rag.p[CHEST], t{pv_.x, pv_.y + 1.1f, pv_.z};
+        V3 a{t.x - ch.x, t.y - ch.y, t.z - ch.z}; float l = std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+        if (l > .01f) e.rag.aimDir = V3{a.x / l, a.y / l, a.z / l};
+    }
+    e.rag.React(h);
+    if (lethal) { e.stg = 0; e.rt = 0; }
+}
+
+void EnemySystem::UpdRag(Enemy& e, float dt) {
+    euph::Rag& r = e.rag;
+    if (!pv_.dead) {  // direção para o jogador (usada no "último tiro")
+        V3 ch = r.p[euph::CHEST], t{pv_.x, pv_.y + 1.1f, pv_.z};
+        V3 a{t.x - ch.x, t.y - ch.y, t.z - ch.z}; float l = std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+        if (l > .01f) r.aimDir = V3{a.x / l, a.y / l, a.z / l};
+    }
+    r.Step(dt, *map_, nav_);
+    if (cars_) {   // corpos caídos / cambaleando também são empurrados pelo carro do jogador (sem rolar por cima do capô)
+        for (int ci = 0; ci < cars_->Count(); ci++) {
+            const Car& c = cars_->At(ci);
+            if (!c.occupied || std::fabs(c.v) < 1.2f) continue;
+            const V3 cv{-std::sin(c.yaw) * c.v, 0, -std::cos(c.yaw) * c.v};
+            bool touched = false;
+            for (int i = 0; i < euph::NP; i++) {
+                if (r.p[i].y > c.y + 1.7f) continue;
+                float bd = cars_->BoxDistance(c, r.p[i].x, r.p[i].z);
+                if (bd < .2f) {
+                    float ax = r.p[i].x - c.x, az = r.p[i].z - c.z, al = std::hypot(ax, az);
+                    if (al > 1e-4f) { r.p[i].x += ax / al * (.2f - bd); r.p[i].z += az / al * (.2f - bd); }
+                    V3 dv{(cv.x - r.v[i].x) * .55f, 0, (cv.z - r.v[i].z) * .55f};
+                    r.Nudge(i, dv);
+                    touched = true;
+                }
+            }
+            if (touched && !e.dead && e.carCd <= 0 && std::fabs(c.v) > 4.f) {
+                e.carCd = .5f;
+                V3 dir{cv.x, 0, cv.z};
+                HitEnemy(e, std::fabs(c.v) * .3f, nullptr, &dir, euph::Cause::Car, std::fabs(c.v));
+            }
+        }
+    }
+    e.x = r.p[euph::PELVIS].x; e.z = r.p[euph::PELVIS].z; e.yaw = r.DrawYaw();
+    e.gyPrev = map_->HeightAt(e.x, e.z);
+    float lv = r.TakeLanding();
+    if (lv > 6.f && !e.dead) {  // pouso forte: dano de queda
+        V3 dir{0, -1, 0};
+        HitEnemy(e, (lv - 5.5f) * .6f, nullptr, &dir, euph::Cause::Fall, lv);
+    }
+    if (e.dead && r.LastStand() && r.gunHeld && !pv_.dead) {  // "último tiro": ainda atira enquanto tenta se equilibrar
+        e.stg = 0; e.rt = 0; e.cool -= dt * e.cdm;
+        if (e.cool <= 0 && e.ammo > 0 && e.rl <= 0) EFire(e, false, true, pv_.x, pv_.y + 1.1f, pv_.z, 2.8f);
+    }
+    if (!e.dead && r.Finished()) {  // recuperou o equilíbrio / levantou: a IA volta a mandar
+        r.on = false; e.stg = 0; e.cool = std::max(e.cool, .35f); e.crw = 0; e.sm = 0;
+        e.gyPrev = map_->HeightAt(e.x, e.z);
+    }
+}
+
+// atropelamento pelo carro do jogador (policial em pé, fora do ragdoll)
+void EnemySystem::CheckCars(Enemy& e) {
+    for (int ci = 0; ci < cars_->Count(); ci++) {
+        const Car& c = cars_->At(ci);
+        if (!c.occupied || std::fabs(c.v) < 2.5f) continue;
+        if (cars_->BoxDistance(c, e.x, e.z) < .45f) {
+            V3 dir{-std::sin(c.yaw) * (c.v > 0 ? 1.f : -1.f), 0, -std::cos(c.yaw) * (c.v > 0 ? 1.f : -1.f)};
+            float sp = std::fabs(c.v);
+            HitEnemy(e, sp * .5f, nullptr, &dir, euph::Cause::Car, sp);
+            return;
+        }
+    }
+}
+
+void EnemySystem::Blast(float x, float y, float z, float radius, float power) {
+    if (!euph::Calibrated()) return;
+    for (auto& e : e_) {
+        float dx = e.x - x, dz = e.z - z, d = std::hypot(dx, dz);
+        if (d > radius) continue;
+        float k = 1.f - d / radius, dm = power * k;
+        V3 dir{d > .01f ? dx / d : 0.f, .4f, d > .01f ? dz / d : 1.f};
+        if (!e.dead) { e.hp -= dm * .5f; }
+        bool lethal = !e.dead && e.hp <= 0;
+        if (lethal) { e.dead = true; e.t = 0; kills++; cash += 60; if (onKill) onKill(); spawnQ_.push_back(2); }
+        if (!e.rag.on) StartRag(e);
+        euph::Hit h; h.cause = euph::Cause::Blast; h.dir = dir; h.speed = 3.f + power * k * 1.2f; h.lethal = lethal; h.pos = V3{x, y, z};
+        e.rag.React(h);
+        e.chase = true;
+    }
+}
+
+bool EnemySystem::BulletHit(const V3& p, const V3& dir, float dmg) {
     if (!active_) return false;
     for (auto& e : e_) {
         if (e.dead) continue;
         float eg = map_->HeightAt(e.x, e.z);
         if (std::hypot(p.x - e.x, p.z - e.z) < .55f && p.y > eg && p.y < eg + (e.crw > .5f ? 1.4f : 2.08f)) {
             bool head = p.y - eg > (e.crw > .5f ? 1.f : 1.55f);
-            HitEnemy(e, (head ? 2.f : 1.f) * dmg);
+            V3 hp = p, hd = dir;
+            HitEnemy(e, (head ? 2.f : 1.f) * dmg, &hp, &hd);
             return true;
         }
     }
@@ -500,7 +676,10 @@ void EnemySystem::MeleeHit(float px, float pz, float yaw, float rng, float dmg) 
     for (auto& e : e_) {
         if (e.dead) continue;
         float dx = e.x - px, dz = e.z - pz, d = std::max(.001f, std::hypot(dx, dz));
-        if (d < rng + .4f && (dx * fx + dz * fz) / d > .3f) HitEnemy(e, dmg);
+        if (d < rng + .4f && (dx * fx + dz * fz) / d > .3f) {
+            V3 hp{e.x - dx / d * .3f, map_->HeightAt(e.x, e.z) + 1.2f, e.z - dz / d * .3f}, hd{dx / d, 0, dz / d};
+            HitEnemy(e, dmg, &hp, &hd, euph::Cause::Melee);
+        }
     }
 }
 
@@ -652,6 +831,7 @@ void EnemySystem::UpdPCars(float dt, CarSystem& cars) {
 void EnemySystem::Update(float dt, CarSystem* cars) {
     if (!loaded_) return;
     dt = std::min(dt, .1f);
+    cars_ = cars;
     pathBudget_ = 2;
     pSpd_ = std::hypot(pv_.x - pPx_, pv_.z - pPz_) / std::max(dt, .001f);
     pPx_ = pv_.x; pPz_ = pv_.z;
@@ -721,6 +901,33 @@ void EnemySystem::AimPose(Enemy& e, const V3& pos, float dt, float& gunYaw, floa
     ch_.RefreshSkin();
 }
 
+// Veste o esqueleto com a pose do ragdoll (direções dos segmentos + posição do quadril). frac = quanto do ragdoll (1) contra a animação (0).
+void EnemySystem::ApplyRagPose(const euph::Rag& r, const V3& pos, float yaw, float frac, float lift) {
+    using namespace euph;
+    auto dir = [&](int a, int b) { V3 d{r.p[b].x - r.p[a].x, r.p[b].y - r.p[a].y, r.p[b].z - r.p[a].z}; float l = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z); return l < 1e-5f ? V3{0, -1, 0} : V3{d.x / l, d.y / l, d.z / l}; };
+    ch_.SetHipsWorld(V3{r.p[PELVIS].x, r.p[PELVIS].y + lift, r.p[PELVIS].z}, pos, yaw, frac);
+    // frente do corpo (para a ponta dos pés)
+    V3 rt = dir(L_HIP, R_HIP), up = dir(PELVIS, CHEST);
+    V3 fw = Cross(up, rt); float fl = std::sqrt(fw.x * fw.x + fw.y * fw.y + fw.z * fw.z);
+    if (fl > 1e-4f) fw = {fw.x / fl, fw.y / fl, fw.z / fl}; else fw = {0, 0, -1};
+    V3 toe{fw.x * .9f, fw.y * .9f - .3f, fw.z * .9f};
+    ch_.AimSegment(bUpLegL_, bLegL_, dir(L_HIP, L_KNEE), frac, yaw);
+    ch_.AimSegment(bLegL_, bFootL_, dir(L_KNEE, L_FOOT), frac, yaw);
+    ch_.AimSegment(bFootL_, bToeL_, toe, frac * .8f, yaw);
+    ch_.AimSegment(bUpLegR_, bLegR_, dir(R_HIP, R_KNEE), frac, yaw);
+    ch_.AimSegment(bLegR_, bFootR_, dir(R_KNEE, R_FOOT), frac, yaw);
+    ch_.AimSegment(bFootR_, bToeR_, toe, frac * .8f, yaw);
+    ch_.AimSegment(sp0_, sp1_, dir(PELVIS, SPINE), frac, yaw);
+    ch_.AimSegment(sp1_, sp2_, dir(SPINE, CHEST), frac, yaw);
+    ch_.AimSegment(sp2_, head_, dir(CHEST, HEAD), frac, yaw);
+    ch_.AimSegment(head_, bHeadTop_, dir(CHEST, HEAD), frac * .7f, yaw);
+    ch_.AimSegment(lArm_, lFore_, dir(L_SH, L_ELB), frac, yaw);
+    ch_.AimSegment(lFore_, lHand_, dir(L_ELB, L_HAND), frac, yaw);
+    ch_.AimSegment(rArm_, rFore_, dir(R_SH, R_ELB), frac, yaw);
+    ch_.AimSegment(rFore_, hand_, dir(R_ELB, R_HAND), frac, yaw);
+    ch_.RefreshSkin();
+}
+
 void EnemySystem::Draw(float time) {
     if (!loaded_) return;
     (void)time;
@@ -729,9 +936,11 @@ void EnemySystem::Draw(float time) {
         float dxp = e.x - pv_.x, dzp = e.z - pv_.z;
         if (dxp * dxp + dzp * dzp > 110.f * 110.f) continue;
         const float dt = 1.f / 60.f;  // a pose avança por quadro de desenho (suficiente para animação)
-        float u = e.sm;
-        e.cb += ((e.crw > .5f ? 1.f : 0.f) - e.cb) * .15f;
-        e.dw += ((e.dead ? 1.f : 0.f) - e.dw) * .13f;
+        const bool rg = e.rag.on;
+        const float rb = rg ? e.rag.Blend() : 0.f;
+        float u = rg && e.dead ? 0.f : e.sm;
+        e.cb += ((e.crw > .5f && !(rg && e.dead) ? 1.f : 0.f) - e.cb) * .15f;
+        e.dw += (((e.dead && !rg) ? 1.f : 0.f) - e.dw) * .13f;
         float wi = 1 - Sm(.2f, 1.f, u), wr = Sm(3.2f, 5.f, u), ww = Sm(.2f, 1.f, u) * (1 - wr), cw = Sm(.2f, 1.2f, u), gw = 1 - e.dw;
         std::fill(weights_.begin(), weights_.end(), 0.f);
         weights_[cIdle_] = wi * (1 - e.cb) * gw; weights_[cWalk_] = ww * (1 - e.cb) * gw; weights_[cRun_] = wr * (1 - e.cb) * gw;
@@ -751,14 +960,35 @@ void EnemySystem::Draw(float time) {
         float f = e.flash > 0 ? 1.f : 0.f;
         ch_.SetTint(kTint[e.type][0] + f * .6f, kTint[e.type][1] * (1 - f * .6f), kTint[e.type][2] * (1 - f * .6f));
         V3 pos{e.x, gy, e.z};
-        float gunYaw = e.yaw, gunPitch = 0.f;
+        float yawD = e.yaw, ragLift = 0.f;
+        if (rg) {  // o modelo é desenhado a partir da pélvis simulada
+            const V3& pl = e.rag.p[euph::PELVIS];
+            pos = V3{pl.x, map_->HeightAt(pl.x, pl.z), pl.z};
+            yawD = e.rag.DrawYaw();
+            ragLift = .05f;
+        }
+        float gunYaw = yawD, gunPitch = 0.f;
         const bool armed = e.dw < .5f && sp2_ >= 0 && rArm_ >= 0 && rFore_ >= 0 && lArm_ >= 0 && lFore_ >= 0 && lHand_ >= 0;
-        if (armed) AimPose(e, pos, dt, gunYaw, gunPitch);
-        ch_.Draw(pos, e.yaw, 1.0f);
+        if (armed && !(rg && rb > .98f)) AimPose(e, pos, dt, gunYaw, gunPitch);
+        if (rg) {
+            ApplyRagPose(e.rag, pos, yawD, rb, ragLift);
+            const euph::Rag& r = e.rag;
+            V3 d{r.p[euph::R_HAND].x - r.p[euph::R_ELB].x, r.p[euph::R_HAND].y - r.p[euph::R_ELB].y, r.p[euph::R_HAND].z - r.p[euph::R_ELB].z};
+            float dl = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+            if (dl > 1e-4f) {
+                float ry = std::atan2(-d.x, -d.z), rp = std::asin(std::max(-1.f, std::min(1.f, d.y / dl)));
+                gunYaw += AngDiff(gunYaw, ry) * rb; gunPitch += (rp - gunPitch) * rb;
+            }
+        }
+        ch_.Draw(pos, yawD, 1.0f);
         if (wp_ && e.dw < .85f) {
             int gun = e.type == 4 ? gunLmg_ : e.type == 3 ? gunSmg_ : e.type == 2 ? gunAk_ : gunPist_;
-            V3 hand = ch_.NodeWorldPos(hand_, pos, e.yaw, 1.0f);
-            wp_->DrawModel(gun, wp_->HeldMatrix(hand, gunYaw, gunPitch));
+            if (rg && !e.rag.gunHeld) {
+                wp_->DrawModel(gun, wp_->HeldMatrix(e.rag.gunP, e.rag.gunYaw, 0.f));  // arma caída no chão
+            } else {
+                V3 hand = ch_.NodeWorldPos(hand_, pos, yawD, 1.0f);
+                wp_->DrawModel(gun, wp_->HeldMatrix(hand, gunYaw, gunPitch));
+            }
         }
     }
     for (const auto& q : b_) DrawSphereEx(Vector3{q.p.x, q.p.y, q.p.z}, .05f, 4, 4, Color{255, 200, 60, 255});

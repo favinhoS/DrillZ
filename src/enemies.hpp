@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "character.hpp"
+#include "euphoria.hpp"
 #include "map_sf.hpp"
 #include "math3d.hpp"
 #include "peoplenav.hpp"
@@ -49,6 +50,9 @@ public:
         float sm = 0, px = 0, pz = 0, crw = 0, cb = 0, dw = 0, tIdle = 0, tWalk = 0, tRun = 0, tCrI = 0, tCrW = 0;
         float flash = 0;
         float fireT = 0, kick = 0, ak = 0, tw = 0;  // tempo desde o último tiro, coice, mira suavizada, torção do tronco
+        // Euphoria: ragdoll ativo (só nos policiais)
+        euph::Rag rag;
+        float gyPrev = -1e9f, carCd = 0;
     };
 
     bool Load(const std::string& playerDir, const MapSF& map, PeopleNav* nav, const WeaponSystem* weapons);
@@ -64,6 +68,8 @@ public:
     void MeleeHit(float px, float pz, float yaw, float rng, float dmg);
     void Hear(float x, float z, float yaw);  // tiros do jogador (enemyHear)
     void Dispatch(CarSystem& cars);          // polDispatch: a viatura mais antiga sai da delegacia
+    // Explosão: derruba e arremessa os policiais num raio (reação Euphoria: mãos protegendo a cabeça). Nenhum item do jogo chama ainda.
+    void Blast(float x, float y, float z, float radius, float power);
 
     int kills = 0, cash = 0;
     std::function<void(float dmg, bool head)> onHurt;
@@ -84,7 +90,15 @@ private:
     void UpdEnemy(Enemy& e, float dt);
     void SquadTick(float dt);
     void StepBullets(float dt, CarSystem* cars);
-    void HitEnemy(Enemy& e, float dmg);
+    void HitEnemy(Enemy& e, float dmg, const V3* hitPos = nullptr, const V3* hitDir = nullptr, euph::Cause cause = euph::Cause::Shot, float speed = 0);
+    // ---- Euphoria ----
+    void ReactEuph(Enemy& e, float dmg, const V3* hitPos, const V3* hitDir, euph::Cause cause, float speed, bool lethal);
+    void StartRag(Enemy& e);
+    void UpdRag(Enemy& e, float dt);
+    void CheckCars(Enemy& e);
+    void ApplyRagPose(const euph::Rag& r, const V3& pos, float yaw, float frac, float lift = 0.f);
+    CarSystem* cars_ = nullptr;
+    int bUpLegL_ = -1, bLegL_ = -1, bFootL_ = -1, bToeL_ = -1, bUpLegR_ = -1, bLegR_ = -1, bFootR_ = -1, bToeR_ = -1, bHeadTop_ = -1;
     void CallOut(Enemy& e);
     void StartRl(Enemy& e);
     bool EFire(Enemy& e, bool run = false, bool hasT = false, float tx = 0, float ty = 0, float tz = 0, float sm = 1);

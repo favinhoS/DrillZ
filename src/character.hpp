@@ -48,6 +48,12 @@ public:
     void ReachWorld(int upper, int fore, int hand, const V3& target, const V3& pole, const V3& pos, float yaw, float scaleMul);
     void RefreshSkin();  // recalcula as matrizes de skinning depois de mexer nos ossos
 
+    // ---- ragdoll (Euphoria dos policiais) ----
+    // Gira `bone` para que o segmento osso->filho aponte na direção `dirWorld` (espaço do mundo do jogo); frac mistura com a animação (0..1).
+    void AimSegment(int bone, int child, const V3& dirWorld, float frac, float yaw);
+    // Move o quadril para `targetWorld` (mundo do jogo); frac mistura com a posição da animação.
+    void SetHipsWorld(const V3& targetWorld, const V3& pos, float yaw, float frac);
+
     // Torção do tronco + inclinação da mira (bloco "tronco" de drv() do JS): gira as 3 vértebras e a cabeça.
     // tw = torção em relação ao corpo (rad); lk = pitch de mira (rad, + = olhando para cima);
     // psi = direção do tronco no mundo (yaw + tw); yaw = yaw do corpo. Chame depois de SetPose e antes de ReachWorld.
