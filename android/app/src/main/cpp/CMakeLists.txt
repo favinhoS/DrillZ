@@ -59,6 +59,7 @@ add_library(drillz SHARED
     ${S}/peoplenav.cpp
     ${S}/zombies.cpp
     ${S}/enemies.cpp
+    ${S}/euphoria.cpp
     ${S}/world.cpp
     ${S}/audio.cpp
     ${S}/save.cpp
