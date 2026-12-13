@@ -695,7 +695,7 @@ void EnemySystem::StepBullets(float dt, CarSystem* cars) {
             if (map_->PointInBox(q.p.x, q.p.y, q.p.z)) { gone = true; break; }
             if (cars && cars->CarAt(q.p) >= 0) { gone = true; break; }
             if (!pv_.dead && std::hypot(q.p.x - pv_.x, q.p.z - pv_.z) < .55f && q.p.y > pv_.y && q.p.y < pv_.y + (pv_.crouch ? 1.3f : 1.85f)) {
-                if (onHurt) onHurt(q.dm, q.p.y > pv_.y + (pv_.crouch ? 1.0f : 1.45f));
+                if (onHurt) { float vl = std::hypot(q.v.x, q.v.z) + 1e-6f; onHurt(q.dm, q.p.y > pv_.y + (pv_.crouch ? 1.0f : 1.45f), q.v.x / vl, q.v.z / vl); }
                 gone = true;
             }
         }

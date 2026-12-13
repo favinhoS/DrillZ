@@ -6,7 +6,9 @@
 #include "character.hpp"
 #include "input.hpp"
 #include "map_sf.hpp"
+#include "hit_react.hpp"
 #include "math3d.hpp"
+#include "react_char.hpp"
 #include "reload_anim.hpp"
 
 // Valores do jogo original (spdNow, stepPl): corrida 6, sprint 9,5, mirando 3,6, agachado 3; pulo 6,2; gravidade 18.
@@ -62,6 +64,13 @@ public:
     int reloadProp() const { return rlProp_; }       // RA::Prop: o que a mão esquerda está segurando
     bool gunMagHidden() const { return rlHide_; }    // o pente da arma está fora (não desenhar o pente do modelo)
     V3 magWorld() const { return magPos_; }          // onde desenhar o prop
+    // ---- reação a tiro / morte (hit_react.hpp): tronco dobra, mão no ferimento, cambaleio, queda em fases ----
+    // lethal = este tiro zera a vida (chame ANTES de marcar dead). A animação de morte só começa depois de "dying".
+    void Hit(const HR::HitIn& h);
+    void Explosion(float dx, float dz, float strength01, bool lethal) { react_.Explosion(dx, dz, yaw, strength01, lethal); }
+    bool dying() const { return dead && react_.Dying(); }  // morreu, mas ainda está de pé balançando / de joelhos
+    const HR::State& react() const { return react_; }
+    void ApplyReactOnly();  // sem arma na mão (ou morrendo): aplica só a reação ao corpo; chame depois de Update e antes de Draw
     float stamina() const { return sta_; }
     bool sprinting() const { return spr_; }
     bool crouched() const { return crouching; }
@@ -82,6 +91,8 @@ private:
     float tw_ = 0, aks_ = 0;              // torção do tronco e mira suavizada (st.tw / st.aks do JS)
     float holdYaw_ = 0, holdPitch_ = 0;
     bool back_ = false;                   // andando de costas (anima as pernas ao contrário)
+    HR::State react_;
+    ReactBones rb_;
     int rlProp_ = 0;
     bool rlHide_ = false;
     float rlPitch_ = 0, rlRoll_ = 0;

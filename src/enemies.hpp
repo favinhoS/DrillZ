@@ -72,7 +72,7 @@ public:
     void Blast(float x, float y, float z, float radius, float power);
 
     int kills = 0, cash = 0;
-    std::function<void(float dmg, bool head)> onHurt;
+    std::function<void(float dmg, bool head, float dx, float dz)> onHurt;
     std::function<void()> onKill;
     std::function<void(const std::string&)> onToast;
     std::function<void(float vol)> onShot;  // som de tiro inimigo (volume por distância)

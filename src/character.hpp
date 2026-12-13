@@ -59,6 +59,10 @@ public:
     // psi = direção do tronco no mundo (yaw + tw); yaw = yaw do corpo. Chame depois de SetPose e antes de ReachWorld.
     void TwistTorso(int spine0, int spine1, int spine2, int head, float tw, float lk, float psi, float yaw);
 
+    // Reação a tiro (HR::Pose): dobra o tronco/pescoço. pitch > 0 = para a frente, roll > 0 = para a direita do tronco,
+    // twist = giro (rad), hp/hr = pescoço. psi = direção do tronco, yaw = do corpo. Chame depois de SetPose/TwistTorso e antes dos braços.
+    void ReactBend(int spine0, int spine1, int spine2, int head, float pitch, float roll, float twist, float headPitch, float headRoll, float psi, float yaw);
+
 private:
     struct Node {
         int parent;

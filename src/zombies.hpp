@@ -9,6 +9,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "bone_ik.hpp"
+#include "hit_react.hpp"
 #include "map_sf.hpp"
 #include "math3d.hpp"
 #include "peoplenav.hpp"
@@ -70,6 +72,9 @@ struct Zombie {
     ZAct cur, prev;
     float fadeT = 0, fadeD = 0;
     V3 head{};
+    HR::State rx;           // reação a tiro (hit_react.hpp): tronco dobra, mão no ferimento, cambaleio antes de cair
+    int hitDir = 0;         // de onde veio o golpe: 0 frente, 1 costas, 2 lado esquerdo, 3 lado direito
+    bool rxRestart = false; // reinicia o clipe de dor no próximo tiro
 };
 
 class ZombieSystem {
@@ -144,6 +149,7 @@ private:
         std::vector<M4> inv;
         std::vector<Group> groups;
         int headBone = -1;
+        BIK::ZBones zb;  // ossos usados pela reação a tiro
     };
     struct Track {
         int key;
@@ -211,6 +217,7 @@ private:
     std::vector<Target> tg_;
     int curTid_ = 0, curShooter_ = 0;
     float shx_ = 0, shz_ = 0;
+    float hitY_ = -1, hitLat_ = 0;  // altura/lado do último tiro (reação a tiro); -1 = desconhecido
     bool client_ = false;
     bool tdead_ = false;
     float bileT_ = 0;

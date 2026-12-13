@@ -25,6 +25,7 @@ bool Player::Load(const std::string& playerDir) {
     rFore_ = ch_.NodeByName("RightForeArm");
     lArm_ = ch_.NodeByName("LeftArm");
     lFore_ = ch_.NodeByName("LeftForeArm");
+    rb_ = {spine0_, spine1_, spine2_, head_, lArm_, lFore_, leftHand_, rArm_, rFore_, rightHand_};
     if (cIdle_ < 0 || cWalk_ < 0 || cRun_ < 0 || cCrIdle_ < 0 || cCrWalk_ < 0 || cJump_ < 0 || cDie_ < 0) {
         TraceLog(LOG_ERROR, "Player: faltam clips de animacao em %s", playerDir.c_str());
         return false;
@@ -54,6 +55,7 @@ void Player::Spawn(const MapSF& map, float x, float z, float yawIn) {
     spr_ = false;
     tw_ = aks_ = 0;
     back_ = false;
+    react_.Reset();
 }
 
 static float Wrap(float t, float dur) {
@@ -67,6 +69,9 @@ void Player::Update(float dt, const InputState& in, float camYaw, const MapSF& m
 
     if (in.deadToggle) dead = !dead;
     if (in.crouchToggle && !dead) crouching = !crouching;
+    if (!dead && react_.Fallen()) react_.Reset();  // reviveu
+    react_.Update(dt);
+    const bool vdead = dead && !react_.Dying();    // a animação de morte só entra quando termina o balanço / o joelho
 
     // ---------- movimento (relativo à câmera: frente = (-sin, -cos)) ----------
     const float fx = -std::sin(camYaw), fz = -std::cos(camYaw);
@@ -90,6 +95,9 @@ void Player::Update(float dt, const InputState& in, float camYaw, const MapSF& m
         tx = wx / len * maxSp * mag;
         tz = wz / len * maxSp * mag;
     }
+    const HR::Pose& rp = react_.pose();
+    if (dead && react_.Dying()) { tx = rp.vel.x; tz = rp.vel.z; }  // morrendo: só o cambaleio move o corpo
+    else if (!dead) { tx += rp.vel.x * 0.35f; tz += rp.vel.z * 0.35f; }  // vivo: um empurrãozinho, sem tirar o controle
     float k = std::min(1.0f, dt * 12.0f);
     vx_ += (tx - vx_) * k;
     vz_ += (tz - vz_) * k;
@@ -131,7 +139,7 @@ void Player::Update(float dt, const InputState& in, float camYaw, const MapSF& m
     // ---------- direção do corpo (drv() do JS) ----------
     // mirando: corpo para onde a câmera olha (andando de lado, vira 60% para o lado do movimento);
     // sem mirar: anda de frente para onde se move; parado, fica como está.
-    if (!dead) {
+    if (!dead) {  // (morto não gira)
         float ty = yaw;
         if (aimFacing) {
             if (sp_ > 1.0f) {
@@ -154,8 +162,8 @@ void Player::Update(float dt, const InputState& in, float camYaw, const MapSF& m
 
     // ---------- pesos das animações (mesmas fórmulas do JS) ----------
     const float u = sp_;
-    cb_ += ((crouching ? 1.f : 0.f) - cb_) * std::min(1.0f, dt * 9.0f);
-    bool air = !onGround_ && !dead;
+    cb_ += ((crouching || rp.kneel > 0.5f ? 1.f : 0.f) - cb_) * std::min(1.0f, dt * 9.0f);
+    bool air = !onGround_ && !vdead;
     if (air && !wasAir_) airT_ = 0;
     if (air) airT_ += dt;
     else {
@@ -166,9 +174,9 @@ void Player::Update(float dt, const InputState& in, float camYaw, const MapSF& m
     float jtT = (air || landT_ < 0.22f) ? 1.f : 0.f;
     jw_ += (jtT - jw_) * std::min(1.0f, dt * (jtT > 0 ? 14.0f : 9.0f));
     float jumpTime = air ? std::min(airT_, 0.62f) : std::min(0.62f + landT_, 0.86f);
-    if (dead) dieT_ += dt;
+    if (vdead) dieT_ += dt;
     else dieT_ = 0;
-    dw_ += ((dead ? 1.f : 0.f) - dw_) * std::min(1.0f, dt * 8.0f);
+    dw_ += ((vdead ? 1.f : 0.f) - dw_) * std::min(1.0f, dt * 8.0f);
     float dieTime = std::min(dieT_, 2.6f);
 
     float wi = 1 - SmoothStep(0.2f, 1.f, u);
@@ -230,6 +238,7 @@ void Player::ApplyHold(const HoldPose& h) {
     const float psi = yaw + tw_;  // direção do tronco = direção da arma
     const float look = std::max(-1.2f, std::min(1.2f, h.look));
     ch_.TwistTorso(spine0_, spine1_, spine2_, head_, tw_, look * (0.5f + 0.5f * ak), psi, yaw);
+    RC::Bend(ch_, rb_, react_.pose(), psi, yaw);  // levou tiro: o tronco e o pescoço estalam (antes dos braços)
 
     // inclinação da arma: sobe com a mira da câmera; abaixada (-0,55 rad) quando não está mirando; corpo a corpo -0,3 + golpe
     float gpBase = h.look * ak - 0.55f * (1 - ak);
@@ -285,7 +294,27 @@ void Player::ApplyHold(const HoldPose& h) {
             rlHide_ = rf.hideMag;
         }
         ch_.ReachWorld(lArm_, lFore_, leftHand_, Lw, poleL, pos, yaw, sc);
+        // mão esquerda livre (não está mirando nem recarregando) vai ao ferimento / sobre a cabeça
+        if (!reloading) RC::Hands(ch_, rb_, react_.pose(), Sp, pos, yaw, psi, sc, true, false, 1.f - ak);
     }
+    ch_.RefreshSkin();
+}
+
+void Player::Hit(const HR::HitIn& h) {
+    if (seated_) return;
+    HR::HitIn k = h;
+    k.yaw = yaw;
+    k.moving = sp_ > 1.0f;
+    react_.Hit(k);
+}
+
+void Player::ApplyReactOnly() {
+    if (seated_ || spine2_ < 0 || (dead && !react_.Dying())) return;
+    const HR::Pose& p = react_.pose();
+    if (!react_.Active()) return;
+    RC::Bend(ch_, rb_, p, yaw, yaw);
+    const V3 Sp = ch_.NodeWorldPos(spine2_, pos, yaw, 1.0f);
+    RC::Hands(ch_, rb_, p, Sp, pos, yaw, yaw, 1.0f, true, true, 1.f);
     ch_.RefreshSkin();
 }
 

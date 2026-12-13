@@ -189,7 +189,7 @@ int main(int argc, char** argv) {
     constexpr float kPushDur = 0.5f;  // PUSH_DUR do JS
     auto wallet = [&]() -> int { return mode == 0 ? zombies.pts : enemies.cash; };
     auto say = [&](const std::string& s, float t = 2.5f) { toast = s; toastT = t; };
-    auto hurt = [&](float n, bool head) {
+    auto hurt = [&](float n, bool head, float hdx = 0, float hdz = 0) {
         if (player.dead || hp <= 0) return;
         float d = n;
         if (head) { d *= 1.5f; if (hm > 0) { float a = std::fmin(hm, d * 0.7f); hm -= a; d -= a; } }
@@ -199,6 +199,17 @@ int main(int argc, char** argv) {
         dmgFlash = 1.0f;
         healT = 0;
         audio.Play(GameAudio::kHurt, 0.7f);
+        {  // reação ao golpe (Euphoria-like): sem direção conhecida (garra de zumbi), vem pela frente com um desvio
+            HR::HitIn hi;
+            if (hdx != 0 || hdz != 0) { hi.dx = hdx; hi.dz = hdz; }
+            else { float a = ((float)GetRandomValue(-80, 80)) / 100.0f; hi.dx = std::sin(player.yaw + a); hi.dz = std::cos(player.yaw + a); }
+            hi.h01 = head ? 0.9f : 0.45f + 0.3f * (float)GetRandomValue(0, 100) / 100.0f;
+            hi.lat = ((float)GetRandomValue(-100, 100)) / 500.0f;
+            hi.dmg = std::fmin(2.0f, n / 8.0f);
+            hi.lethal = hp <= 0;
+            hi.armed = false;
+            player.Hit(hi);
+        }
         if (hp <= 0) { hp = 0; player.dead = true; deadT = 0; }
     };
     auto buildSave = [&]() {
@@ -253,7 +264,7 @@ int main(int argc, char** argv) {
     };
     zombies.onKill = [&](bool) { weapons.AddKillAmmo(); audio.Play(GameAudio::kKill, 0.5f); };
     zombies.onBoom = [&]() { audio.Play(GameAudio::kBoom, 0.8f, 1.0f); };
-    enemies.onHurt = [&](float dm, bool head) { hurt(dm, head); };
+    enemies.onHurt = [&](float dm, bool head, float dx, float dz) { hurt(dm, head, dx, dz); };
     enemies.onKill = [&]() { weapons.AddKillAmmo(); audio.Play(GameAudio::kKill, 0.5f); };
     enemies.onToast = [&](const std::string& s) { say(s, 3.0f); };
     enemies.onShot = [&](float vol) { audio.Play(GameAudio::kEnemyShot, vol, 0.9f + 0.2f * (float)GetRandomValue(0, 100) / 100.0f); };
@@ -424,7 +435,7 @@ int main(int argc, char** argv) {
         // ---------- morte / reinício ----------
         if (hp <= 0 && !player.dead) player.dead = true;  // (a tecla K alterna player.dead só para testar a animação)
         if (player.dead && hp <= 0) {
-            deadT += dt;
+            if (!player.dying()) deadT += dt;  // a tela de morte só conta depois que ele cai
             if (myCar >= 0) {  // morreu dirigindo: sai do banco
                 Car& c = cars.At(myCar);
                 float ox, oz;
@@ -642,6 +653,8 @@ int main(int argc, char** argv) {
                         camYaw += fr.kickYaw;
                     }
                 }
+            } else {
+                player.ApplyReactOnly();  // sem arma (ou morrendo): a reação a tiro ainda aparece no corpo
             }
             weapons.Update(dt, map, &cars, enemyHit);
         }
@@ -763,7 +776,7 @@ int main(int argc, char** argv) {
                 fy += 22;
             }
             if (pushT > 0) DrawText("EMPURRAO!", W / 2 - 60, H / 2 + 40, 24, Color{255, 255, 255, 220});
-            if (player.dead && hp <= 0) {
+            if (player.dead && hp <= 0 && !player.dying()) {
                 DrawRectangle(0, 0, W, H, Color{120, 0, 0, 110});
                 const char* t1 = "VOCE MORREU";
                 DrawText(t1, W / 2 - MeasureText(t1, 48) / 2, H / 2 - 50, 48, WHITE);

@@ -481,6 +481,22 @@ void Character::TwistTorso(int sp0, int sp1, int sp2, int head, float tw, float 
     if (head >= 0) RotateBoneWorld(head, QMul(QAxisAngle(AX, lk * 0.35f), QAxisAngle(Y, tw * 0.1f)));
 }
 
+void Character::ReactBend(int sp0, int sp1, int sp2, int head, float pitch, float roll, float twist, float hp, float hr, float psi, float yaw) {
+    if (!loaded_) return;
+    const float th = yaw + kPi, cs = std::cos(th), sn = std::sin(th);
+    auto toModel = [&](const V3& a) { return V3{a.x * cs - a.z * sn, a.y, a.x * sn + a.z * cs}; };
+    const V3 Y = toModel({0, 1, 0}), AX = toModel({std::cos(psi), 0, -std::sin(psi)}), FW = toModel({-std::sin(psi), 0, -std::cos(psi)});
+    const int bs[3] = {sp0, sp1, sp2};
+    const float ws[3] = {0.30f, 0.35f, 0.35f};
+    for (int i = 0; i < 3; i++) {
+        if (bs[i] < 0) continue;
+        // frente = girar para -AX (rotação positiva em AX inclina para trás, como em TwistTorso); direita = girar em FW
+        Q4 q = QMul(QAxisAngle(FW, roll * ws[i]), QAxisAngle(AX, -pitch * ws[i]));
+        RotateBoneWorld(bs[i], QMul(QAxisAngle(Y, twist * ws[i]), q));
+    }
+    if (head >= 0) RotateBoneWorld(head, QMul(QAxisAngle(FW, hr), QAxisAngle(AX, -hp)));
+}
+
 // aimB: gira `bone` para que o vetor osso->filho aponte para `to`
 void Character::AimBone(int bone, int child, const V3& to, float frac) {
     V3 p0 = NodeModelPos(bone), p1 = NodeModelPos(child);

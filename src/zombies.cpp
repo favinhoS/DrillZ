@@ -119,6 +119,12 @@ bool ZombieSystem::LoadModel(const std::string& id) {
         M.par[i] = (int)bones->arr[i].Num_("p", -1);
         M.keyId[i] = KeyId(ZKey(bones->arr[i].Str_("n")));
         if (M.headBone < 0 && ZKey(bones->arr[i].Str_("n")).find("head") != std::string::npos) M.headBone = i;
+        const std::string bn = bones->arr[i].Str_("n");
+        auto has = [&](const char* k) { return bn.find(k) != std::string::npos; };
+        if (has("Spine1")) M.zb.sp[0] = i; else if (has("Spine2")) M.zb.sp[1] = i; else if (has("Spine4")) M.zb.sp[2] = i;
+        else if (has("Neck1")) M.zb.neck = i; else if (has("Head1")) M.zb.head = i;
+        else if (has("L_UpperArm")) M.zb.lUp = i; else if (has("L_Forearm")) M.zb.lFo = i; else if (has("L_Hand")) M.zb.lHa = i;
+        else if (has("R_UpperArm")) M.zb.rUp = i; else if (has("R_Forearm")) M.zb.rFo = i; else if (has("R_Hand")) M.zb.rHa = i;
     }
     M.restT.resize(M.nb);
     M.restQ.resize(M.nb);
@@ -345,7 +351,13 @@ void ZombieSystem::EvalAct(const ZAct& a, const Model& m, std::vector<V3>& T, st
 void ZombieSystem::Play(Zombie& z, const ZPick& p) {
     int c = ClipIndex(p.name);
     if (c < 0) return;
-    if (z.cur.clip == c) { z.cur.ts = p.ts; return; }
+    if (z.cur.clip == c) {
+        z.cur.ts = p.ts;
+        if (z.rxRestart && p.once) { z.cur.t = 0; z.cur.done = false; }  // outro tiro: o clipe de dor recomeça
+        z.rxRestart = false;
+        return;
+    }
+    z.rxRestart = false;
     if (z.cur.clip >= 0) { z.prev = z.cur; z.fadeD = std::max(0.01f, p.f); z.fadeT = 0; }
     else z.prev.clip = -1;
     z.cur = ZAct{};
@@ -373,6 +385,12 @@ ZPick ZombieSystem::Pick(Zombie& z, int st, const ZType& T) {
         int ci = ClipIndex(a);
         p.name = a; p.once = true; p.f = .07f;
         p.ts = ci >= 0 ? std::max(.8f, std::min(2.4f, .55f * clips_[ci].dur / T.wu)) : 1.f;
+        return p;
+    }
+    if (st == 4 && (t == 'w' || t == 's' || t == 'x')) {  // golpe vindo de onde? (Euphoria: reage para o lado certo)
+        static const char* kDir[4] = {"HitFront", "HitBack", "HitLeftSide", "HitRightSide"};
+        p.name = Z + kDir[z.hitDir & 3];
+        p.once = true; p.ts = 1.2f; p.f = .05f;
         return p;
     }
     if (st == 4 || st == 11) {
@@ -430,6 +448,11 @@ void ZombieSystem::Pose(Zombie& z, float time, std::vector<M4>& J, M4& base) {
             Q[i] = QSlerp(Q2[i], Q[i], w);
             T[i] = {T2[i].x + (T[i].x - T2[i].x) * w, T2[i].y + (T[i].y - T2[i].y) * w, T2[i].z + (T[i].z - T2[i].z) * w};
         }
+    }
+    if ((z.rx.Active() || (z.d && z.rx.Dying())) && M.zb.ok() && !(z.d && !z.rx.Dying())) {
+        // reação a tiro por cima da animação: tronco/pescoço estalam, mãos vão ao ferimento (menos durante ataque/vômito/grito)
+        const bool busy = !z.d && (z.st == 3 || z.st == 7 || z.st == 12 || z.st == 5);
+        BIK::ApplyPose(M.par, T, Q, M.zb, z.rx.pose(), busy ? 0.f : 1.f);
     }
     const float bs = z.sc;
     float sx = bs, sz = bs;
@@ -657,6 +680,30 @@ void ZombieSystem::ZDamage(Zombie& z, float dmg, bool head) {
     const ZType* Tp = &types_[0];
     for (auto& t : types_) if (t.c == z.t) Tp = &t;
     const ZType& T = *Tp;
+    if (!z.fk) {  // reação a tiro (hit_react.hpp)
+        float ux = z.x - shx_, uz = z.z - shz_, ul = std::hypot(ux, uz);
+        HR::HitIn h;
+        h.dx = ul > 1e-4f ? ux : -std::sin(z.yaw) * -1.f; h.dz = ul > 1e-4f ? uz : -std::cos(z.yaw) * -1.f;
+        h.yaw = z.yaw;
+        const float H = std::max(0.5f, T.hh * T.sc * (z.st == 6 ? .8f : 1.f));
+        h.h01 = hitY_ >= 0 ? std::max(0.f, std::min(1.f, (hitY_ - map_->HeightAt(z.x, z.z)) / H)) : (head ? 0.9f : 0.55f);
+        h.lat = hitLat_;
+        h.dmg = std::min(2.f, dmg);
+        h.lethal = z.hp - dmg <= 0 && z.t != 'x';
+        h.armed = false;
+        h.moving = z.sm > 1.f;
+        z.rx.tune.strength = z.t == 'b' ? 0.45f : (z.t == 'r' ? 0.8f : 1.f);
+        z.rx.tune.kneesChance = 0;       // (sem clipe de joelhos nos zumbis)
+        z.rx.tune.lastStandChance = 0;
+        z.rx.tune.holdTime = z.t == 'b' ? 1.5f : 3.0f;
+        z.rx.Seed((uint32_t)z.id * 2654435761u + (uint32_t)(kills * 31 + pts));
+        z.rx.Hit(h);
+        const float fx = -std::sin(z.yaw), fz = -std::cos(z.yaw), rx2 = std::cos(z.yaw), rz2 = -std::sin(z.yaw);
+        const float dl = std::max(1e-4f, std::hypot(h.dx, h.dz)), cf = (h.dx * fx + h.dz * fz) / dl, cr = (h.dx * rx2 + h.dz * rz2) / dl;
+        z.hitDir = cf > 0.55f ? 1 : (cf < -0.55f ? 0 : (cr > 0 ? 2 : 3));  // bala indo para a direita do corpo = veio do lado esquerdo
+        z.rxRestart = true;
+        z.ls = -2;  // força escolher o clipe de novo
+    }
     if (z.fk) { z.fk = false; z.rv = true; z.hp = 0; } else z.hp -= dmg;
     if (z.hp <= 0) {
         if (z.t == 'w' && !z.rv && !head && wave >= 3 && R01() < .12f) {  // finge de morto e levanta de novo
@@ -698,7 +745,10 @@ bool ZombieSystem::BulletHit(const V3& p, float dmg) {
             bool head = p.y > gy + H * .8f;
             if (client_) { if (onClientHit) onClientHit(z.id, dmg * (head ? 3.f : 1.f), head); return true; }
             pts += 10;
+            hitY_ = p.y;
+            hitLat_ = (p.x - z.x) * std::cos(z.yaw) + (p.z - z.z) * -std::sin(z.yaw);
             ZDamage(z, dmg * (head ? 3.f : 1.f), head);
+            hitY_ = -1; hitLat_ = 0;
             return true;
         }
     }
@@ -818,7 +868,7 @@ void ZombieSystem::Update(float dt, const CarSystem* cars) {
     for (Zombie& z : z_) {
         const ZType* Tp = &types_[0];
         for (auto& t : types_) if (t.c == z.t) Tp = &t;
-        int st = z.d ? 9 : z.st;
+        int st = z.d ? (z.rx.Dying() ? (z.hit == 11 ? 11 : 4) : 9) : z.st;  // morrendo: ainda de pé, reagindo, antes do clipe de morte
         z.yaw += AngDiff(z.yaw, z.tyaw) * k;
         float sp = std::hypot(z.x - z.px, z.z - z.pz) / std::max(dt, .001f);
         z.px = z.x; z.pz = z.z;
@@ -855,9 +905,14 @@ void ZombieSystem::Tick(float dt, const CarSystem* cars) {
 
     for (size_t zi = 0; zi < z_.size(); zi++) {
         Zombie& z = z_[zi];
+        z.rx.Update(dt);
         if (z.d) {
-            z.dt += dt; z.st = 9;
-            if (z.fk && z.dt > 2.6f) { z.d = false; z.fk = false; z.rise = 1.7f; z.al = true; z.st = 10; }
+            if (z.rx.Dying()) {  // ainda cambaleando antes de cair: anda um pouco na direção do tiro
+                float nx2 = z.x + z.rx.pose().vel.x * dt, nz2 = z.z + z.rx.pose().vel.z * dt;
+                if (!nav_.Blocked(nx2, nz2)) { z.x = nx2; z.z = nz2; }
+            } else z.dt += dt;  // o tempo da morte (e do "fingir de morto") conta a partir da queda
+            z.st = 9;
+            if (z.fk && z.dt > 2.6f) { z.d = false; z.fk = false; z.rise = 1.7f; z.al = true; z.st = 10; z.rx.Reset(); }
             continue;
         }
         if (z.rage > 0) z.rage -= dt;
@@ -898,7 +953,7 @@ void ZombieSystem::Tick(float dt, const CarSystem* cars) {
         if (z.rise > 0) { z.rise -= dt; st = 10; spd = 0; }
         else if (z.vom > 0) { z.vom -= dt; st = 12; spd = 0; want = faceT; rate = 9; }
         else if (z.scr > 0 && z.al) { z.scr -= dt; st = 7; want = faceT; rate = 9; }
-        else if (z.stg > 0) { st = z.hit; spd = -2.2f; want = z.hy; }
+        else if (z.stg > 0) { st = z.hit; spd = z.hitDir == 1 ? 1.2f : (z.hitDir == 0 ? -2.2f : -0.8f); want = z.hy; }  // costas: cambaleia para a frente
         else if (!z.al) {
             // ---------- ocioso / vagando ----------
             z.wT -= dt;
